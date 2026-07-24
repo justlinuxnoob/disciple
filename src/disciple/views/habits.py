@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
 from typing import Callable
 
@@ -16,6 +17,8 @@ from disciple.views.confirmation import present_confirmation
 
 WEEKDAY_LABELS = ("M", "T", "W", "T", "F", "S", "S")
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+ACTIVE_HABIT_ACTIONS = ("Edit", "Archive")
+ARCHIVED_HABIT_ACTIONS = ("Restore", "Delete permanently")
 
 
 class HabitsPage(Gtk.Box):
@@ -24,11 +27,13 @@ class HabitsPage(Gtk.Box):
         database: Database,
         on_changed: Callable[[], None],
         on_undo: Callable[[str, UndoAction], None] | None = None,
+        on_message: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.database = database
         self.on_changed = on_changed
         self.on_undo = on_undo or (lambda _message, _action: None)
+        self.on_message = on_message or (lambda _message: None)
         self.archived_view = False
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -137,8 +142,16 @@ class HabitsPage(Gtk.Box):
             hexpand=True,
             valign=Gtk.Align.CENTER,
         )
+        text.set_size_request(0, -1)
         title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title = Gtk.Label(label=habit.name, xalign=0)
+        title_line.set_size_request(0, -1)
+        title = Gtk.Label(
+            label=habit.name,
+            xalign=0,
+            ellipsize=3,
+            hexpand=True,
+        )
+        title.set_size_request(0, -1)
         title.add_css_class("item-title")
         title_line.append(title)
         if habit.non_negotiable:
@@ -146,21 +159,26 @@ class HabitsPage(Gtk.Box):
             badge.add_css_class("accent-badge")
             title_line.append(badge)
         text.append(title_line)
-        schedule = Gtk.Label(label=self._schedule_text(habit), xalign=0)
+        schedule = Gtk.Label(
+            label=self._schedule_text(habit),
+            xalign=0,
+            ellipsize=3,
+        )
+        schedule.set_size_request(0, -1)
         schedule.add_css_class("muted")
         text.append(schedule)
         row.append(text)
 
         if self.archived_view:
-            restore = Gtk.Button(label="Restore")
+            restore = Gtk.Button(label=ARCHIVED_HABIT_ACTIONS[0])
             restore.add_css_class("flat")
             restore.connect("clicked", lambda _button: self._restore(habit.id))
             row.append(restore)
             delete = Gtk.Button(
-                icon_name="user-trash-symbolic",
-                tooltip_text="Permanently delete habit",
+                label=ARCHIVED_HABIT_ACTIONS[1],
+                tooltip_text=f'Permanently delete “{habit.name}”',
             )
-            delete.add_css_class("flat")
+            delete.add_css_class("destructive-action")
             delete.add_css_class("danger")
             delete.connect(
                 "clicked", lambda _button: self._confirm_delete(habit)
@@ -168,15 +186,16 @@ class HabitsPage(Gtk.Box):
             row.append(delete)
         else:
             edit = Gtk.Button(
-                icon_name="document-edit-symbolic", tooltip_text="Edit habit"
+                label=ACTIVE_HABIT_ACTIONS[0],
+                tooltip_text=f'Edit “{habit.name}”',
             )
             edit.add_css_class("flat")
             edit.connect("clicked", lambda _button: self._open_editor(habit))
             row.append(edit)
 
             archive = Gtk.Button(
-                icon_name="folder-download-symbolic",
-                tooltip_text="Archive habit",
+                label=ACTIVE_HABIT_ACTIONS[1],
+                tooltip_text=f'Archive “{habit.name}”',
             )
             archive.add_css_class("flat")
             archive.connect("clicked", self._on_archive, habit.id)
@@ -202,19 +221,25 @@ class HabitsPage(Gtk.Box):
     def _confirm_delete(self, habit: Habit) -> None:
         present_confirmation(
             self,
-            heading="Permanently delete habit?",
+            heading=f'Permanently delete “{habit.name}”?',
             changes=(
-                f'Habit: “{habit.name}”',
-                "Its complete history will also be permanently deleted.",
+                "The habit and its completion history will be permanently deleted.",
             ),
             confirm_label="Delete permanently",
-            on_confirm=lambda: self._delete(habit.id),
+            on_confirm=lambda: self._delete(habit),
             destructive=True,
         )
 
-    def _delete(self, habit_id: int) -> None:
-        self.database.delete_habit(habit_id)
+    def _delete(self, habit: Habit) -> None:
+        try:
+            self.database.delete_habit(habit.id)
+        except (KeyError, sqlite3.Error):
+            self.on_message(
+                f'Could not permanently delete “{habit.name}”. Please try again.'
+            )
+            return
         self.on_changed()
+        self.on_message(f'Permanently deleted “{habit.name}”.')
 
     def _schedule_text(self, habit: Habit) -> str:
         if habit.recurrence == "daily":

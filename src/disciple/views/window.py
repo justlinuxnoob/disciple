@@ -56,7 +56,10 @@ class DiscipleWindow(Adw.ApplicationWindow):
             database, self.refresh_habit_views, self.show_undo
         )
         self.habits_page = HabitsPage(
-            database, self.refresh_habit_views, self.show_undo
+            database,
+            self.refresh_habit_views,
+            self.show_undo,
+            self.show_message,
         )
         self.calendar_page = CalendarPage(
             database, self.refresh_calendar_views, self.show_undo
@@ -213,6 +216,10 @@ class DiscipleWindow(Adw.ApplicationWindow):
             lambda _toast: self._undo_action(action),
         )
         self.toast_overlay.add_toast(toast)
+
+    def show_message(self, message: str) -> None:
+        self.toast_overlay.dismiss_all()
+        self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=4))
 
     def _undo_action(self, action: UndoAction) -> None:
         try:

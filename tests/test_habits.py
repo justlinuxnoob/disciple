@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from disciple.db import Database
 from disciple.habits import is_habit_due
+from disciple.views.habits import (
+    ACTIVE_HABIT_ACTIONS,
+    ARCHIVED_HABIT_ACTIONS,
+    HabitsPage,
+)
 
 
 def test_daily_habit_respects_date_bounds() -> None:
@@ -73,3 +80,98 @@ def test_archived_habits_are_not_due() -> None:
     assert database.list_habits(include_archived=True)[0].archived
     database.close()
 
+
+def test_habit_actions_keep_permanent_delete_in_archived_view() -> None:
+    assert ACTIVE_HABIT_ACTIONS == ("Edit", "Archive")
+    assert "Delete permanently" not in ACTIVE_HABIT_ACTIONS
+    assert ARCHIVED_HABIT_ACTIONS == ("Restore", "Delete permanently")
+
+
+def test_permanent_habit_delete_cascades_completion_history() -> None:
+    database = Database(":memory:")
+    habit = database.create_habit("Temporary deletion check")
+    completed_date = date(2026, 7, 25)
+    database.set_habit_complete(habit.id, completed_date, True)
+    database.set_habit_archived(habit.id)
+
+    database.delete_habit(habit.id)
+
+    assert database.list_habits(include_archived=True) == []
+    assert database.connection.execute(
+        "SELECT COUNT(*) FROM habit_completions WHERE habit_id = ?",
+        (habit.id,),
+    ).fetchone()[0] == 0
+    database.close()
+
+
+def test_permanent_delete_reports_success_and_refreshes_immediately() -> None:
+    database = Database(":memory:")
+    habit = database.create_habit("Temporary deletion check")
+    database.set_habit_archived(habit.id)
+    messages: list[str] = []
+    refreshes: list[bool] = []
+    page = SimpleNamespace(
+        database=database,
+        on_changed=lambda: refreshes.append(True),
+        on_message=messages.append,
+    )
+
+    HabitsPage._delete(page, habit)
+
+    assert refreshes == [True]
+    assert messages == ['Permanently deleted “Temporary deletion check”.']
+    assert database.list_habits(include_archived=True) == []
+    database.close()
+
+
+def test_permanent_delete_failure_is_plain_and_does_not_refresh() -> None:
+    class FailingDatabase:
+        def delete_habit(self, _habit_id: int) -> None:
+            raise sqlite3.IntegrityError("technical database detail")
+
+    habit = SimpleNamespace(id=7, name="Reading")
+    messages: list[str] = []
+    refreshes: list[bool] = []
+    page = SimpleNamespace(
+        database=FailingDatabase(),
+        on_changed=lambda: refreshes.append(True),
+        on_message=messages.append,
+    )
+
+    HabitsPage._delete(page, habit)
+
+    assert refreshes == []
+    assert messages == [
+        'Could not permanently delete “Reading”. Please try again.'
+    ]
+
+
+def test_delete_confirmation_names_habit_and_cancel_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = Database(":memory:")
+    habit = database.create_habit("Reading")
+    database.set_habit_archived(habit.id)
+    captured: dict[str, object] = {}
+
+    def capture_confirmation(_parent, **values) -> None:
+        captured.update(values)
+
+    monkeypatch.setattr(
+        "disciple.views.habits.present_confirmation",
+        capture_confirmation,
+    )
+    page = SimpleNamespace(
+        database=database,
+        on_changed=lambda: None,
+        on_message=lambda _message: None,
+    )
+    page._delete = lambda selected: HabitsPage._delete(page, selected)
+
+    HabitsPage._confirm_delete(page, habit)
+
+    assert captured["heading"] == 'Permanently delete “Reading”?'
+    assert captured["confirm_label"] == "Delete permanently"
+    assert captured["destructive"] is True
+    assert database.get_habit(habit.id).archived
+    database.close()
