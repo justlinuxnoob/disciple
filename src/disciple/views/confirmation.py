@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gtk
+
+
+def present_confirmation(
+    parent: Gtk.Widget,
+    *,
+    heading: str,
+    changes: Iterable[str],
+    confirm_label: str,
+    on_confirm: Callable[[], None],
+    destructive: bool = False,
+) -> None:
+    body = "\n".join(f"• {change}" for change in changes)
+    dialog = Adw.AlertDialog(heading=heading, body=body)
+    dialog.add_response("cancel", "Cancel")
+    dialog.add_response("confirm", confirm_label)
+    dialog.set_default_response("cancel")
+    dialog.set_close_response("cancel")
+    dialog.set_response_appearance(
+        "confirm",
+        (
+            Adw.ResponseAppearance.DESTRUCTIVE
+            if destructive
+            else Adw.ResponseAppearance.SUGGESTED
+        ),
+    )
+
+    def finish(source: Adw.AlertDialog, result: object) -> None:
+        if source.choose_finish(result) == "confirm":
+            on_confirm()
+
+    dialog.choose(parent.get_root(), None, finish)
+
+
+class ConfirmationCard(Gtk.Box):
+    def __init__(
+        self,
+        *,
+        changes: Iterable[str],
+        on_confirm: Callable[[], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add_css_class("confirmation-card")
+        title = Gtk.Label(label="Confirm proposed changes", xalign=0)
+        title.add_css_class("item-title")
+        self.append(title)
+        for change in changes:
+            label = Gtk.Label(
+                label=f"• {change}",
+                xalign=0,
+                wrap=True,
+                wrap_mode=Gtk.WrapMode.CHAR,
+                max_width_chars=72,
+                hexpand=True,
+            )
+            label.set_width_chars(1)
+            label.set_size_request(0, -1)
+            clamp = Adw.Clamp(
+                maximum_size=720,
+                tightening_threshold=560,
+                hexpand=True,
+            )
+            clamp.set_child(label)
+            self.append(clamp)
+        actions = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.END,
+        )
+        self.cancel_button = Gtk.Button(label="Cancel")
+        self.cancel_button.connect("clicked", lambda _button: on_cancel())
+        actions.append(self.cancel_button)
+        self.confirm_button = Gtk.Button(label="Confirm")
+        self.confirm_button.add_css_class("suggested-action")
+        self.confirm_button.connect("clicked", lambda _button: on_confirm())
+        actions.append(self.confirm_button)
+        self.append(actions)
+        self._resolved = False
+
+    def set_pending(self) -> None:
+        if self._resolved:
+            return
+        self.cancel_button.set_sensitive(False)
+        self.confirm_button.set_sensitive(False)
+        self.confirm_button.set_label("Saving…")
+
+    def resolve(self, message: str) -> None:
+        if self._resolved:
+            return
+        self._resolved = True
+        self.cancel_button.set_visible(False)
+        self.confirm_button.set_visible(False)
+        label = Gtk.Label(
+            label=message,
+            xalign=0,
+            wrap=True,
+            wrap_mode=Gtk.WrapMode.CHAR,
+        )
+        label.add_css_class("muted")
+        self.append(label)

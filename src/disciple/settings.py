@@ -1,0 +1,170 @@
+"""Non-secret application settings and environment precedence."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from disciple.credentials import CredentialStore, default_credential_store
+from disciple.db import Database
+from disciple.prompts import RESPONSE_LENGTHS
+from disciple.provider import DEFAULT_BASE_URL, DEFAULT_MODEL, ProviderConfig
+
+
+@dataclass(frozen=True, slots=True)
+class AppSettings:
+    provider_type: str = "groq"
+    base_url: str = DEFAULT_BASE_URL
+    model: str = DEFAULT_MODEL
+    timezone: str = ""
+    response_length: str = "normal"
+    appearance: str = "system"
+
+
+def load_settings(database: Database) -> AppSettings:
+    return AppSettings(
+        provider_type=database.get_setting("llm_provider", "groq") or "groq",
+        base_url=database.get_setting("llm_base_url", DEFAULT_BASE_URL)
+        or DEFAULT_BASE_URL,
+        model=database.get_setting("llm_model", DEFAULT_MODEL) or DEFAULT_MODEL,
+        timezone=database.get_setting("timezone", "") or "",
+        response_length=database.get_setting("response_length", "normal")
+        or "normal",
+        appearance=database.get_setting("appearance", "system") or "system",
+    )
+
+
+def save_settings(database: Database, settings: AppSettings) -> None:
+    validate_settings(settings)
+    database.set_setting("llm_provider", settings.provider_type)
+    database.set_setting("llm_base_url", settings.base_url.strip())
+    database.set_setting("llm_model", settings.model.strip())
+    database.set_setting("timezone", settings.timezone.strip())
+    database.set_setting("response_length", settings.response_length)
+    database.set_setting("appearance", settings.appearance)
+
+
+def validate_settings(settings: AppSettings) -> None:
+    if settings.provider_type not in {"groq", "custom"}:
+        raise ValueError("Provider must be Groq or Custom OpenAI-compatible.")
+    parsed = urlparse(settings.base_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Base URL must be a complete HTTP or HTTPS URL.")
+    if not settings.model.strip():
+        raise ValueError("Model name is required.")
+    if settings.timezone.strip():
+        try:
+            ZoneInfo(settings.timezone.strip())
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("Timezone must be a known IANA timezone.") from exc
+    if settings.response_length not in RESPONSE_LENGTHS:
+        raise ValueError("Response length must be concise, normal, or detailed.")
+    if settings.appearance not in {"system", "light", "dark"}:
+        raise ValueError("Appearance must follow system, light, or dark.")
+
+
+def provider_config(
+    database: Database,
+    credentials: CredentialStore | None = None,
+) -> ProviderConfig:
+    saved = load_settings(database)
+    store = credentials or default_credential_store()
+    overrides: list[str] = []
+
+    base_url = saved.base_url
+    provider_type = saved.provider_type
+    if value := os.environ.get("DISCIPLE_LLM_BASE_URL", "").strip():
+        base_url = value
+        provider_type = "custom"
+        overrides.append("DISCIPLE_LLM_BASE_URL")
+
+    model = saved.model
+    if value := os.environ.get("DISCIPLE_LLM_MODEL", "").strip():
+        model = value
+        overrides.append("DISCIPLE_LLM_MODEL")
+    elif value := os.environ.get("GROQ_MODEL", "").strip():
+        model = value
+        overrides.append("GROQ_MODEL")
+
+    credential_error: str | None = None
+    if value := os.environ.get("DISCIPLE_LLM_API_KEY", "").strip():
+        api_key = value
+        credential_source = "environment"
+        overrides.append("DISCIPLE_LLM_API_KEY")
+    elif value := os.environ.get("GROQ_API_KEY", "").strip():
+        api_key = value
+        credential_source = "environment"
+        provider_type = "groq"
+        if "DISCIPLE_LLM_BASE_URL" not in overrides:
+            base_url = DEFAULT_BASE_URL
+        overrides.append("GROQ_API_KEY")
+    else:
+        credential = store.resolve()
+        api_key = credential.key
+        credential_source = credential.source
+        credential_error = credential.error
+
+    return ProviderConfig(
+        base_url=base_url.strip(),
+        api_key=api_key,
+        model=model.strip(),
+        provider_type=provider_type,
+        credential_source=credential_source,
+        environment_overrides=tuple(overrides),
+        credential_error=credential_error,
+    )
+
+
+def provider_config_for_settings(
+    database: Database,
+    candidate: AppSettings,
+    credentials: CredentialStore,
+    entered_key: str = "",
+) -> ProviderConfig:
+    """Resolve unsaved form values while preserving environment precedence."""
+    validate_settings(candidate)
+    effective = provider_config(database, credentials)
+    overrides = set(effective.environment_overrides)
+    base_url = (
+        effective.base_url
+        if "DISCIPLE_LLM_BASE_URL" in overrides
+        or "GROQ_API_KEY" in overrides
+        else candidate.base_url.strip()
+    )
+    model = (
+        effective.model
+        if {"DISCIPLE_LLM_MODEL", "GROQ_MODEL"} & overrides
+        else candidate.model.strip()
+    )
+    api_key = (
+        effective.api_key
+        if {"DISCIPLE_LLM_API_KEY", "GROQ_API_KEY"} & overrides
+        else entered_key.strip() or effective.api_key
+    )
+    provider_type = (
+        effective.provider_type
+        if {"DISCIPLE_LLM_BASE_URL", "GROQ_API_KEY"} & overrides
+        else candidate.provider_type
+    )
+    return ProviderConfig(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        provider_type=provider_type,
+        credential_source=(
+            effective.credential_source
+            if not entered_key.strip()
+            or {"DISCIPLE_LLM_API_KEY", "GROQ_API_KEY"} & overrides
+            else "form"
+        ),
+        environment_overrides=effective.environment_overrides,
+        credential_error=effective.credential_error,
+    )
+
+
+def configured_timezone_name(database: Database) -> str:
+    return os.environ.get(
+        "DISCIPLE_TIMEZONE", load_settings(database).timezone
+    ).strip()

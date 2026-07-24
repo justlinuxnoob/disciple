@@ -1,0 +1,218 @@
+window,
+.background {
+  background: @disciple_bg;
+  color: @disciple_text;
+}
+
+.sidebar {
+  background: @disciple_sidebar;
+  border-right: 1px solid @disciple_border;
+}
+
+.brand {
+  font-size: 19px;
+  font-weight: 700;
+  color: @disciple_text;
+}
+
+.brand-icon {
+  color: @disciple_accent;
+}
+
+.navigation {
+  background: transparent;
+}
+
+.navigation row {
+  border-radius: 10px;
+  margin: 2px 0;
+  color: @disciple_muted;
+}
+
+.navigation row:hover {
+  background: alpha(@disciple_surface, 0.65);
+}
+
+.navigation row:selected {
+  background: @disciple_surface;
+  color: @disciple_text;
+}
+
+.sidebar-footnote,
+.muted,
+.page-subtitle,
+.empty-copy {
+  color: @disciple_muted;
+}
+
+.sidebar-footnote {
+  font-size: 12px;
+}
+
+.page-header {
+  padding: 28px 32px 20px;
+}
+
+.page-title {
+  font-size: 30px;
+  font-weight: 700;
+  color: @disciple_text;
+}
+
+.page-subtitle {
+  font-size: 14px;
+}
+
+.section-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.item-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.completed {
+  text-decoration: line-through;
+  color: @disciple_muted;
+}
+
+.card {
+  background: @disciple_surface;
+  border: 1px solid @disciple_border;
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.accent-badge {
+  background: @disciple_accent_soft;
+  color: @disciple_accent;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.empty-icon {
+  color: @disciple_muted;
+  opacity: 0.65;
+}
+
+.danger {
+  color: @disciple_danger;
+}
+
+.error-label {
+  background: @disciple_error_bg;
+  color: @disciple_error_text;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.context-options,
+.confirmation-card {
+  background: @disciple_accent_soft;
+  border: 1px solid alpha(@disciple_accent, 0.24);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.confirmation-card {
+  margin: 4px 48px 4px 0;
+}
+
+.status-badge {
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.status-active {
+  background: @disciple_accent_soft;
+  color: @disciple_accent;
+}
+
+.status-paused,
+.status-completed {
+  background: @disciple_sidebar;
+  color: @disciple_muted;
+}
+
+.event-time {
+  color: @disciple_accent;
+  font-weight: 700;
+}
+
+.note-list {
+  background: @disciple_sidebar;
+  border-right: 1px solid @disciple_border;
+}
+
+.note-list row {
+  border-radius: 10px;
+  margin: 3px 8px;
+  padding: 2px;
+}
+
+.note-list row:selected {
+  background: @disciple_surface;
+}
+
+.editor-field,
+.chat-input {
+  background: @disciple_surface;
+  border: 1px solid @disciple_border;
+  border-radius: 12px;
+}
+
+entry,
+textview,
+popover > contents {
+  color: @disciple_text;
+}
+
+entry,
+textview {
+  caret-color: @disciple_accent;
+}
+
+.message-user,
+.message-assistant {
+  border-radius: 14px;
+  padding: 10px 13px;
+  color: @disciple_text;
+}
+
+.message-user {
+  background: @disciple_accent_soft;
+}
+
+.message-assistant {
+  background: @disciple_surface;
+  border: 1px solid @disciple_border;
+}
+
+.mode-switch button {
+  border-radius: 9px;
+}
+
+.chat-sessions {
+  border-right: 1px solid @disciple_border;
+  padding-right: 14px;
+}
+
+.session-list {
+  background: transparent;
+}
+
+.session-list row {
+  border-radius: 9px;
+  margin: 2px 0;
+  padding: 4px;
+}
+
+.session-list row:selected {
+  background: @disciple_surface;
+}
