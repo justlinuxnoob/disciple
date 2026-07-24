@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 from typing import Callable, Protocol
 
+from disciple import __version__
+
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
@@ -357,7 +359,7 @@ class OpenAICompatibleProvider:
         headers.update({
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if stream else "application/json",
-            "User-Agent": "Disciple/0.3.1",
+            "User-Agent": f"Disciple/{__version__}",
         })
         return urllib.request.Request(
             endpoint,

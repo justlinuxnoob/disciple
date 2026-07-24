@@ -156,6 +156,36 @@ def test_malformed_backup_rejected_without_modifying_data(tmp_path: Path) -> Non
     database.close()
 
 
+def test_schema_two_backup_restores_context_notes_compatibly(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "disciple.db")
+    note = database.create_note(
+        "Preference",
+        "Evening workouts",
+        use_as_context=True,
+    )
+    legacy = build_backup(database)
+    legacy["schema_version"] = 2
+    for row in legacy["data"]["notes"]:
+        row.pop("is_context")
+    database.update_note(
+        note.id,
+        "Changed",
+        "Changed",
+        "",
+        is_context=False,
+        use_as_context=False,
+    )
+
+    restore_backup(database, legacy)
+
+    restored = database.get_note(note.id)
+    assert restored.is_context
+    assert restored.use_as_context
+    database.close()
+
+
 def test_provider_settings_environment_precedence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

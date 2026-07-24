@@ -37,30 +37,34 @@ src/disciple/
 ├── habits.py            Pure habit recurrence rules
 ├── dates.py             Deterministic local date and schedule parsing
 ├── context.py           Bounded FTS5 personal-context selection
+├── calendar_model.py    Pure 42-cell month-grid construction
 ├── provider.py          Provider-neutral interface and HTTP implementation
 ├── groq.py              Compatibility import for the original client
-├── control.py           JSON normalization, validation, actions, confirmations
+├── control.py           JSON normalization, validation, actions, and inverses
+├── action_policy.py     Small confirmation threshold for disruptive replacement
+├── undo.py              In-memory one-shot inverses from committed state
 ├── prompts.py           Short prompts and response-length instructions
 ├── settings.py          Non-secret preferences and environment precedence
 ├── credentials.py       Linux Secret Service and session-only credentials
 ├── backup.py            Versioned JSON export, validation, and safe restore
 ├── chat_titles.py       Deterministic local chat titles
 ├── routing.py           Deterministic chat/action request routing
-├── chat_events.py       Persisted confirmation-card events
+├── chat_events.py       Compatibility decoder for older action-card rows
 ├── chat_format.py       Lightweight Markdown presentation
 ├── appearance.py        Native appearance state and semantic warm palettes
 ├── migrations/
 │   ├── 001_initial.sql
-│   └── 002_personal_context.sql
+│   ├── 002_personal_context.sql
+│   └── 003_assistant_context_state.sql
 ├── views/
 │   ├── window.py        Window, sidebar, and shared refresh coordination
 │   ├── today.py         Today's due habits and events
 │   ├── notes.py         Notes editor and context controls
 │   ├── habits.py        Habits list and editor
 │   ├── projects.py      Project CRUD and linked notes
-│   ├── calendar.py      Local event CRUD and upcoming list
-│   ├── confirmation.py  Exact-change confirmation presentation
-│   ├── chat.py          Unified sessions, streaming, actions, confirmations
+│   ├── calendar.py      Month grid, selected-day agenda, and local event CRUD
+│   ├── confirmation.py  Destructive review and compact Undo presentation
+│   ├── chat.py          Unified sessions, streaming, actions, and Undo results
 │   └── settings.py      Provider/model, appearance, test, and backup UI
 └── style.css            Warm application-specific presentation
 
@@ -109,9 +113,11 @@ Migration `002_personal_context.sql` adds two default-off boolean columns to
 an always-included note from being disabled for context. Existing notes remain
 ordinary private notes.
 
-Milestone 3 does not require a migration. The initial schema already includes
-titled chat sessions, chat messages, general non-secret settings, and archive
-flags. Adding an empty migration would make schema history less meaningful.
+Migration `003_assistant_context_state.sql` separates membership in the visible
+Assistant Context area (`is_context`) from whether a note is currently enabled
+for prompt retrieval. Existing enabled context notes are migrated into that
+area; ordinary notes remain private. Backup restore accepts schema-2 backups
+and derives the new field in memory before the transactional restore.
 
 SQL values are always passed as parameters. FTS query text is converted to a
 safe query before being passed to `MATCH`.
@@ -121,10 +127,12 @@ safe query before being passed to `MATCH`.
 - `habits.py` answers whether a habit is active and due on a local `date`.
 - `dates.py` resolves supported human date phrases and weekly schedules against
   an explicit aware `datetime` and timezone. Ambiguous or unsupported phrases
-  are rejected before a proposal is shown.
+  are rejected before a database change.
 - `context.py` selects at most five always-included notes and three relevant
   context-enabled notes, with a default total budget of approximately 600
   tokens. Selection is deterministic and uses only local FTS5.
+- `calendar_model.py` produces a stable Monday-first 42-cell month and marks
+  selected dates and dates with events without depending on GTK.
 - `db.py` maps SQLite rows to small typed records and is the only module that
   issues application SQL.
 - `provider.py` defines the narrow model interface and a standard
@@ -132,17 +140,21 @@ safe query before being passed to `MATCH`.
   `DISCIPLE_LLM_API_KEY`, and `DISCIPLE_LLM_MODEL`, with Groq environment
   variables as compatibility fallbacks. Secrets are never persisted.
 - `control.py` owns the fixed action allowlist, flat argument validation,
-  deterministic read execution, write proposals, confirmation execution, and
-  one malformed-output repair attempt. It handles one action per user message
-  and imports no Groq types.
+  deterministic read execution, reversible write execution, and one
+  malformed-output repair attempt. It handles one action per user message and
+  imports no Groq types.
+- `action_policy.py` contains the deliberately narrow substantial-content
+  replacement check. Ordinary edits do not ask for confirmation.
+- `undo.py` stores short-lived callable inverses captured from actual committed
+  records. Each inverse can run once; it is not an audit log or versioning
+  system.
 - `routing.py` uses explicit verbs and Disciple entity names to choose the
   normal or action path without another model call. It also supplies a semantic
   tool allowlist so a habit request cannot execute a returned notes action.
   `/do` and `/ask` override the deterministic route.
-- `chat_events.py` serializes confirmation cards into `system` rows in the same
-  `chat_messages` table. These rows are reconstructed when a session reopens
-  and excluded from model history. Legacy activity rows remain readable for
-  backup compatibility but are not displayed.
+- `chat_events.py` remains only for compatibility with older stored chat rows.
+  Legacy activity and confirmation rows are excluded from the visible chat and
+  model history.
 - `chat_format.py` converts a small readable Markdown subset. Chat labels use
   GTK character wrapping inside a responsive Libadwaita clamp, so long tokens
   cannot enlarge the window and stored messages are never modified.
@@ -199,19 +211,32 @@ extra fields, wrong types, missing fields, invalid IDs, and invalid date or
 recurrence text are rejected. One short strict repair request is allowed. No
 malformed or partially valid output reaches a database method.
 
-Unambiguous no-argument reads such as listing habits or events execute directly
-against local data and do not need a provider. Other reads execute immediately
-after validation. Every write becomes one human-readable exact-change proposal
-and executes only after confirmation. A confirmation card has a one-shot guard,
-so repeated callbacks cannot duplicate a write. The card shows the database
-result only after its transaction succeeds. Invalid prose, an unrelated tool,
-cancellation, or provider failure makes no data change and produces one plain
-language outcome; raw output and model reasoning are not shown.
+Unambiguous no-argument reads such as listing habits or projects execute
+directly against local data and do not need a provider. Other reads execute
+immediately after validation. Clear reversible writes commit once and return a
+human-readable result plus an `UndoAction` whose inverse uses the committed
+record ID or exact pre-edit database snapshot. Substantial note replacement is
+the one action-path edit that pauses for review. Permanent deletion remains a
+manual confirmed operation and is not exposed to the model. Invalid prose, an
+unrelated tool, cancellation, or provider failure makes no data change and
+produces one plain-language outcome; raw output and model reasoning are not
+shown.
 
 The provider receives only tools permitted by the local route. If a request
 contains several changes, Disciple performs at most one and the user can send
 the next request separately. This intentionally replaces the previous
 multi-round continuation loop.
+
+Conversation-note requests receive a small slice of recent visible session
+history and one purpose-built action schema. The model must return a short
+title and concise structured note body; the application links a named project
+only after resolving exactly one local project. Ordinary note creation remains
+private from Assistant Context.
+
+The GTK window owns one `UndoManager`. Manual pages show native short-lived
+toasts, while chat shows the same natural-language result with a compact Undo
+button in the conversation. Both invoke the exact inverse after the original
+transaction succeeds, and every `UndoAction` rejects a second invocation.
 
 ## Model-provider boundary
 
@@ -273,5 +298,7 @@ internal only: there is no CalDAV or external synchronization. Recurring
 calendar events remain a future feature even though the stable schema reserves
 a recurrence field.
 
-The internal action path uses only the documented initial allowlist. It does not expose
-deletion, archive actions, arbitrary SQL, files, APIs, or shell execution.
+The internal action path uses only the documented local allowlist. It exposes
+single-item create, edit, archive/restore, completion, and read actions, but no
+permanent deletion, bulk destructive action, arbitrary SQL, files, APIs, or
+shell execution.

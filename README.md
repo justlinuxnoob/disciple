@@ -1,9 +1,9 @@
 # Disciple
 
 Disciple is a calm, local-first personal organizer built as a native GTK4 and
-Libadwaita application. Milestone 3 includes working Notes, Habits, Today,
-Projects, Calendar, unified streaming chat and constrained actions, archive
-browsers, and local backup/restore.
+Libadwaita application. It includes working Notes and visible Assistant
+Context, Habits, Today, Projects, a month Calendar, unified streaming chat,
+reversible organizer actions, archive browsers, and local backup/restore.
 
 ## Fedora setup
 
@@ -116,13 +116,18 @@ Disciple may explicitly keep the entered key in memory for the current session
 only. It is discarded when Disciple closes. Disciple never silently falls back
 to a plaintext credential file.
 
-## Personal context
+## Notes and Assistant Context
 
-Every note is private from the model by default. In the Notes editor, the user
-can explicitly enable:
+Every normal note is private from the model by default. Open the **Assistant
+Context** tab in Notes to inspect everything Disciple may use as personal
+context. Context notes can be enabled, disabled, marked **Always include**,
+linked to a project, converted back to normal notes, or deleted after
+confirmation.
 
-- **Use as assistant context** for relevant FTS5 retrieval.
-- **Always include in assistant context** for small, frequently useful context.
+Explicit chat requests such as “Remember that I prefer evening workouts” save
+visible Assistant Context and offer Undo. Ordinary discussion never becomes
+permanent context automatically; Disciple asks first when it only infers that a
+preference may be useful.
 
 At most five always-included notes and three relevant notes are considered, and
 all personal context shares an approximate 600-token budget. Long notes are
@@ -143,13 +148,23 @@ argument locally, and attempts one repair for invalid output. Disciple handles
 one application action per message.
 
 Clear list/today reads use local data directly. Other reads run after action
-validation. Every write waits on one human-readable confirmation card and is
-reported as successful only after its SQLite transaction commits. Control has
-no shell, file, arbitrary SQL, arbitrary API, or operating-system access.
+validation. Clear reversible writes commit after validation and show one
+natural-language result with **Undo**. This includes normal note, habit,
+project, context, completion, archive/restore, and unambiguous calendar
+changes. The inverse is captured from actual database state and can run once.
+Permanent deletion and substantial content replacement still require
+confirmation. Success is reported only after SQLite commits. Control has no
+shell, file, arbitrary SQL, arbitrary API, or operating-system access.
 
 If a request contains several changes, make them one at a time. This keeps
-confirmation and failure behavior predictable across both large and lightweight
-models. Raw action JSON, internal prompts, and model reasoning are not shown.
+failure and Undo behavior predictable across both large and lightweight models.
+Raw action JSON, internal prompts, routing, and model reasoning are not shown.
+
+Ask “Save this conversation as a note” to create a concise summary rather than
+a transcript. Disciple includes a short title, summary, decisions, and useful
+next steps when present. Add “under Project Name” to link it to an existing
+project. Conversation notes remain normal private notes unless the request
+explicitly says to save context.
 
 Set the local timezone explicitly when the process environment does not already
 provide the desired one:
@@ -172,6 +187,11 @@ short local title without another model request.
 Habits and Projects each have Active and Archived views. Archived items can be
 restored, or permanently deleted after explicit confirmation.
 
+Calendar shows a real month grid with previous/next/today navigation, selected
+day highlighting, event indicators, and an agenda for the selected day. Events
+can be created and edited manually or through an unambiguous chat request. It is
+local only and has no external synchronization.
+
 Settings can export every Disciple table to one versioned, readable JSON file.
 Restore validates the entire file first, asks for confirmation, and creates a
 timestamped `disciple-before-restore-*.db` safety copy beside the active
@@ -189,7 +209,7 @@ python3 -m pytest
 The suite uses temporary and in-memory databases. It does not touch the user's
 Disciple data.
 
-## Milestone 3 boundaries
+## Product boundaries
 
 - Calendar is internal only and does not synchronize with external calendars.
 - Calendar recurrence is reserved in the schema but not exposed yet.

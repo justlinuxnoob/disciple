@@ -38,6 +38,7 @@ def test_database_initialization_applies_initial_migration(tmp_path: Path) -> No
     assert [(row["version"], row["name"]) for row in migrations] == [
         (1, "001_initial.sql"),
         (2, "002_personal_context.sql"),
+        (3, "003_assistant_context_state.sql"),
     ]
     database.close()
 
@@ -53,9 +54,10 @@ def test_migration_is_idempotent_when_database_reopens(tmp_path: Path) -> None:
         "SELECT COUNT(*) FROM schema_migrations"
     ).fetchone()[0]
 
-    assert migration_count == 2
+    assert migration_count == 3
     assert second.get_note(note.id).body == "User data survives startup."
     assert not second.get_note(note.id).use_as_context
+    assert not second.get_note(note.id).is_context
     second.close()
 
 

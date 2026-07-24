@@ -85,7 +85,7 @@ def test_valid_repair_returns_deterministic_local_read_result() -> None:
     database.close()
 
 
-def test_calendar_write_requires_confirmation_and_shows_resolved_time() -> None:
+def test_calendar_write_executes_and_exposes_undo_with_resolved_time() -> None:
     database = Database(":memory:")
     service = ControlActionService(database)
     request = ActionRequest(
@@ -99,17 +99,16 @@ def test_calendar_write_requires_confirmation_and_shows_resolved_time() -> None:
 
     outcome = service.handle(request, now=NOW)
 
-    assert outcome.proposal is not None
-    assert database.list_events() == []
-    assert any("2026-07-28 14:00" in line for line in outcome.proposal.changes)
-
-    confirmed = service.confirm(outcome.proposal)
-    assert confirmed.changed
+    assert outcome.changed
+    assert outcome.undo is not None
+    assert "Tuesday, July 28 at 2:00 PM–3:00 PM" in outcome.message
     assert database.list_events()[0].title == "Dentist"
+    outcome.undo.apply(database)
+    assert database.list_events() == []
     database.close()
 
 
-def test_personal_context_requires_confirmation() -> None:
+def test_explicit_personal_context_saves_automatically_with_undo() -> None:
     database = Database(":memory:")
     outcome = ControlActionService(database).handle(
         ActionRequest(
@@ -123,15 +122,16 @@ def test_personal_context_requires_confirmation() -> None:
         now=NOW,
     )
 
-    assert database.list_notes() == []
-    assert outcome.proposal is not None
-    note = ControlActionService(database).confirm(outcome.proposal)
-    assert note.changed
+    assert outcome.changed
+    assert outcome.undo is not None
     assert database.list_notes()[0].always_include
+    assert database.list_notes()[0].is_context
+    outcome.undo.apply(database)
+    assert database.list_notes() == []
     database.close()
 
 
-def test_note_and_today_completion_require_confirmation() -> None:
+def test_note_and_today_completion_execute_automatically_with_undo() -> None:
     database = Database(":memory:")
     service = ControlActionService(database)
     note = service.handle(
@@ -147,16 +147,14 @@ def test_note_and_today_completion_require_confirmation() -> None:
         now=NOW,
     )
 
-    assert note.proposal is not None
-    assert completion.proposal is not None
-    assert database.list_notes() == []
-    assert not database.is_habit_complete(habit.id, NOW.date())
-    note_result = service.confirm(note.proposal)
-    completion_result = service.confirm(completion.proposal)
-    assert note_result.changed
-    assert completion_result.changed
+    assert note.changed and note.undo is not None
+    assert completion.changed and completion.undo is not None
     assert database.list_notes()[0].title == "Idea"
     assert database.is_habit_complete(habit.id, NOW.date())
+    completion.undo.apply(database)
+    note.undo.apply(database)
+    assert not database.is_habit_complete(habit.id, NOW.date())
+    assert database.list_notes() == []
     database.close()
 
 
@@ -174,8 +172,6 @@ def test_controller_executes_only_one_action_round() -> None:
 def test_seven_practical_control_commands_end_to_end() -> None:
     database = Database(":memory:")
     project = database.create_project("Disciple")
-    service = ControlActionService(database)
-
     remember = ControlController(
         database,
         FakeProvider(
@@ -188,8 +184,7 @@ def test_seven_practical_control_commands_end_to_end() -> None:
             ]
         ),
     ).run("Remember that I prefer evening workouts.", now=NOW)
-    assert remember.proposal is not None
-    service.confirm(remember.proposal)
+    assert remember.changed and remember.undo is not None
 
     create_habit = ControlController(
         database,
@@ -207,9 +202,8 @@ def test_seven_practical_control_commands_end_to_end() -> None:
         "Add gym every Monday, Wednesday, and Friday as a non-negotiable.",
         now=NOW,
     )
-    assert create_habit.proposal is not None
-    habit_outcome = service.confirm(create_habit.proposal)
-    habit_id = json.loads(habit_outcome.compact_result)["habit_id"]
+    assert create_habit.changed
+    habit_id = database.list_habits()[0].id
 
     today = ControlController(
         database,
@@ -233,9 +227,8 @@ def test_seven_practical_control_commands_end_to_end() -> None:
         "Add a dentist appointment next Tuesday at 2 PM for one hour.",
         now=NOW,
     )
-    assert create_event.proposal is not None
-    event_outcome = service.confirm(create_event.proposal)
-    event_id = json.loads(event_outcome.compact_result)["event_id"]
+    assert create_event.changed
+    event_id = database.list_events()[0].id
 
     save_idea = ControlController(
         database,
@@ -250,8 +243,7 @@ def test_seven_practical_control_commands_end_to_end() -> None:
             ]
         ),
     ).run("Save this idea under my Disciple project.", now=NOW)
-    assert save_idea.proposal is not None
-    service.confirm(save_idea.proposal)
+    assert save_idea.changed
     assert database.list_project_notes(project.id)[0].title == "Controller idea"
 
     move_event = ControlController(
@@ -260,8 +252,7 @@ def test_seven_practical_control_commands_end_to_end() -> None:
             [action("update_event", event_id=event_id, when="3 PM")]
         ),
     ).run("Move the dentist appointment to 3 PM.", now=NOW)
-    assert move_event.proposal is not None
-    service.confirm(move_event.proposal)
+    assert move_event.changed
     assert database.get_event(event_id).start_datetime.hour == 15
 
     complete = ControlController(
@@ -272,8 +263,7 @@ def test_seven_practical_control_commands_end_to_end() -> None:
             ]
         ),
     ).run("Mark today’s gym habit complete.", now=NOW)
-    assert complete.proposal is not None
-    service.confirm(complete.proposal)
+    assert complete.changed
     assert database.is_habit_complete(habit_id, NOW.date())
     assert database.list_notes("evening")[0].use_as_context
     database.close()

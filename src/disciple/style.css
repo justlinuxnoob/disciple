@@ -145,6 +145,55 @@ window,
   font-weight: 700;
 }
 
+.month-grid {
+  background: @disciple_surface;
+  border: 1px solid @disciple_border;
+  border-radius: 14px;
+  padding: 10px;
+}
+
+.calendar-weekday {
+  color: @disciple_muted;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px;
+}
+
+.calendar-day {
+  min-height: 48px;
+  border-radius: 10px;
+  color: @disciple_text;
+  background: transparent;
+}
+
+.calendar-day:hover {
+  background: @disciple_sidebar;
+}
+
+.calendar-day-outside {
+  color: @disciple_muted;
+  opacity: 0.58;
+}
+
+.calendar-day-has-events {
+  color: @disciple_accent;
+  font-weight: 700;
+}
+
+.calendar-day-selected {
+  background: @disciple_accent_soft;
+  color: @disciple_accent;
+}
+
+.action-result {
+  background: @disciple_accent_soft;
+  border: 1px solid alpha(@disciple_accent, 0.24);
+  border-radius: 12px;
+  margin: 4px 56px 4px 4px;
+  padding: 10px 12px;
+  color: @disciple_text;
+}
+
 .note-list {
   background: @disciple_sidebar;
   border-right: 1px solid @disciple_border;

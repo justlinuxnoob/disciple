@@ -22,7 +22,7 @@ _TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "notes": (
         "id", "title", "body", "tags", "created_at", "updated_at",
-        "use_as_context", "always_include",
+        "use_as_context", "always_include", "is_context",
     ),
     "project_notes": ("project_id", "note_id"),
     "habits": (
@@ -122,17 +122,23 @@ def validate_backup(database: Database, payload: dict[str, Any]) -> None:
         raise BackupError("This is not a Disciple backup.")
     if payload.get("version") != BACKUP_VERSION:
         raise BackupError("This backup version is not supported.")
-    if payload.get("schema_version") != current_schema_version(database):
+    schema_version = payload.get("schema_version")
+    if schema_version not in {2, current_schema_version(database)}:
         raise BackupError("This backup uses an incompatible database schema.")
     data = payload.get("data")
     if not isinstance(data, dict) or set(data) != set(_TABLE_COLUMNS):
         raise BackupError("The backup does not contain the expected data tables.")
     for table, columns in _TABLE_COLUMNS.items():
+        expected_columns = columns
+        if table == "notes" and schema_version == 2:
+            expected_columns = tuple(
+                column for column in columns if column != "is_context"
+            )
         rows = data[table]
         if not isinstance(rows, list):
             raise BackupError(f"Backup table {table} must be a list.")
         for row in rows:
-            if not isinstance(row, dict) or set(row) != set(columns):
+            if not isinstance(row, dict) or set(row) != set(expected_columns):
                 raise BackupError(f"Backup table {table} has an invalid row.")
             if table == "settings" and _looks_secret(str(row["key"])):
                 raise BackupError("The backup contains a forbidden secret setting.")
@@ -140,7 +146,7 @@ def validate_backup(database: Database, payload: dict[str, Any]) -> None:
     with tempfile.TemporaryDirectory(prefix="disciple-restore-") as directory:
         staging = Database(Path(directory) / "staging.db")
         try:
-            _replace_rows(staging, data)
+            _replace_rows(staging, _normalized_data(payload))
             _exercise_database(staging)
         except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
             raise BackupError(f"The backup data is invalid: {exc}") from exc
@@ -168,7 +174,7 @@ def restore_backup(
     finally:
         safety_connection.close()
     try:
-        _replace_rows(database, payload["data"])
+        _replace_rows(database, _normalized_data(payload))
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise BackupError(
             f"Restore failed; the current data was left unchanged: {exc}"
@@ -200,6 +206,20 @@ def _replace_rows(
     except Exception:
         connection.rollback()
         raise
+
+
+def _normalized_data(
+    payload: dict[str, Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """Upgrade the additive 0.4 context field in memory for old backups."""
+    data = {
+        table: [dict(row) for row in rows]
+        for table, rows in payload["data"].items()
+    }
+    if payload.get("schema_version") == 2:
+        for note in data["notes"]:
+            note["is_context"] = int(bool(note["use_as_context"]))
+    return data
 
 
 def _looks_secret(key: str) -> bool:

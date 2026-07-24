@@ -9,17 +9,18 @@ from dataclasses import dataclass
 CHAT = "chat"
 ACTION = "action"
 AMBIGUOUS = "ambiguous"
+UNDO = "undo"
 AMBIGUOUS_REPLY = "Do you want me to change Disciple or just discuss this?"
 
 _ENTITIES = (
     "note", "notes", "habit", "habits", "project", "projects",
     "calendar", "event", "events", "appointment", "appointments",
-    "gym",
+    "gym", "context", "conversation", "chat",
 )
 _ACTION_VERBS = (
     "add", "create", "save", "remember", "update", "edit", "change",
     "move", "schedule", "mark", "complete", "list", "show", "search",
-    "find",
+    "find", "archive", "restore", "stop", "bring", "turn",
 )
 _DISCUSSION_PREFIXES = (
     "what is", "what are some", "how does", "how do", "why ",
@@ -48,10 +49,62 @@ def route_message(value: str) -> RoutedMessage:
     text = " ".join(message.lower().split())
     if not text:
         return RoutedMessage(CHAT, "")
+    if re.fullmatch(
+        r"(?:please\s+)?undo(?:\s+(?:that|it|the last change|that completion))?[.!]?",
+        text,
+    ):
+        return RoutedMessage(UNDO, message)
+    if re.search(
+        r"\b(?:save|summarize|turn)\b.*\b(?:conversation|chat|what we decided)\b",
+        text,
+    ) or re.search(
+        r"\bsave\s+(?:this|that|those|the)\b.*\b(?:as|to)\b.*\bnote",
+        text,
+    ) or re.search(
+        r"\b(?:save|add|turn)\b.*\b(?:this|that|those|ideas?|routine|summary)\b"
+        r".*\b(?:project\s+)?notes?\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("create_conversation_note",))
+    if (
+        text.startswith("remember that ")
+        or text.startswith("keep in mind that ")
+        or text.startswith("for future advice")
+        or re.search(r"\bsave\b.*\bas context\b", text)
+        or re.search(r"\bremember\b.*\bpreferences?\b", text)
+    ):
+        return RoutedMessage(ACTION, message, ("save_context_note",))
+    if re.search(
+        r"\bwhat\b.*\b(?:calendar|events?|appointments?)\b.*"
+        r"\b(?:tomorrow|next\s+\w+|\d{4}-\d{2}-\d{2})\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("list_events",))
+    if (
+        re.search(r"\b(?:add|create|schedule)\b", text)
+        and re.search(
+            r"\b(?:today|tomorrow|next\s+"
+            r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+            r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+            r"\d{4}-\d{2}-\d{2})\b",
+            text,
+        )
+        and re.search(r"\b(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", text)
+        and not re.search(r"\b(?:habit|daily|weekdays?|every)\b", text)
+    ):
+        return RoutedMessage(ACTION, message, ("create_event",))
+    if re.search(r"\bstop showing\b.+", text):
+        return RoutedMessage(
+            ACTION, message, ("archive_habit", "archive_project")
+        )
+    if re.search(r"\bbring\b.+\bback\b", text):
+        return RoutedMessage(
+            ACTION, message, ("restore_habit", "restore_project")
+        )
+    if re.search(r"\bmark\b.+\b(?:done|complete)\b", text):
+        return RoutedMessage(ACTION, message, ("complete_habit",))
     if text.startswith(_DISCUSSION_PREFIXES):
         return RoutedMessage(CHAT, message)
-    if text.startswith("remember that ") or text.startswith("keep in mind that "):
-        return RoutedMessage(ACTION, message, ("save_context_note",))
 
     has_entity = bool(
         re.search(rf"\b(?:{'|'.join(_ENTITIES)})\b", text)
@@ -88,12 +141,22 @@ def route_message(value: str) -> RoutedMessage:
                 return RoutedMessage(ACTION, message, ("update_note",))
             return RoutedMessage(ACTION, message, ("create_note",))
         if re.search(r"\b(?:habit|habits|gym)\b", text):
+            if re.search(r"\b(?:archive|stop showing|stop)\b", text):
+                return RoutedMessage(ACTION, message, ("archive_habit",))
+            if re.search(r"\b(?:restore|bring)\b", text):
+                return RoutedMessage(ACTION, message, ("restore_habit",))
+            if re.search(r"\b(?:update|edit|change)\b", text):
+                return RoutedMessage(ACTION, message, ("update_habit",))
             if re.search(r"\b(?:complete|mark)\b", text):
                 return RoutedMessage(ACTION, message, ("complete_habit",))
             if read_collection or re.search(r"\b(?:list|show)\b", text):
                 return RoutedMessage(ACTION, message, ("list_habits", "get_today"))
             return RoutedMessage(ACTION, message, ("create_habit",))
         if re.search(r"\b(?:project|projects)\b", text):
+            if re.search(r"\b(?:archive|stop showing|stop)\b", text):
+                return RoutedMessage(ACTION, message, ("archive_project",))
+            if re.search(r"\b(?:restore|bring)\b", text):
+                return RoutedMessage(ACTION, message, ("restore_project",))
             if read_collection or re.search(r"\b(?:list|show)\b", text):
                 return RoutedMessage(ACTION, message, ("list_projects",))
             if re.search(r"\b(?:update|edit|change)\b", text):

@@ -8,6 +8,7 @@ from gi.repository import Adw, Gtk
 
 from disciple.db import Database
 from disciple.credentials import CredentialStore
+from disciple.undo import UndoAction, UndoManager, UndoUnavailable
 from disciple.views.calendar import CalendarPage
 from disciple.views.chat import ChatPage
 from disciple.views.habits import HabitsPage
@@ -32,12 +33,15 @@ class DiscipleWindow(Adw.ApplicationWindow):
         super().__init__(application=application)
         self.database = database
         self.credentials = CredentialStore()
+        self.undo_manager = UndoManager(database)
         self.set_title("Disciple")
         self.set_default_size(1080, 720)
         self.set_size_request(760, 540)
 
+        self.toast_overlay = Adw.ToastOverlay()
         root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self.set_content(root)
+        self.toast_overlay.set_child(root)
+        self.set_content(self.toast_overlay)
         root.append(self._build_sidebar())
 
         self.stack = Gtk.Stack(
@@ -48,16 +52,28 @@ class DiscipleWindow(Adw.ApplicationWindow):
             transition_type=Gtk.StackTransitionType.CROSSFADE,
             transition_duration=180,
         )
-        self.today_page = TodayPage(database, self.refresh_habit_views)
-        self.habits_page = HabitsPage(database, self.refresh_habit_views)
-        self.calendar_page = CalendarPage(database, self.refresh_calendar_views)
-        self.projects_page = ProjectsPage(database, self.refresh_project_views)
-        self.notes_page = NotesPage(database, self.refresh_note_views)
+        self.today_page = TodayPage(
+            database, self.refresh_habit_views, self.show_undo
+        )
+        self.habits_page = HabitsPage(
+            database, self.refresh_habit_views, self.show_undo
+        )
+        self.calendar_page = CalendarPage(
+            database, self.refresh_calendar_views, self.show_undo
+        )
+        self.projects_page = ProjectsPage(
+            database, self.refresh_project_views, self.show_undo
+        )
+        self.notes_page = NotesPage(
+            database, self.refresh_note_views, self.show_undo
+        )
         self.chat_page = ChatPage(
             database,
             self.refresh_all,
             on_open_settings=self.open_settings,
             credentials=self.credentials,
+            undo_manager=self.undo_manager,
+            on_undo_latest=self.undo_latest,
         )
         self.settings_page = SettingsPage(
             database,
@@ -188,6 +204,29 @@ class DiscipleWindow(Adw.ApplicationWindow):
         self.today_page.refresh()
         self.calendar_page.refresh()
         self.chat_page.refresh_configuration()
+
+    def show_undo(self, message: str, action: UndoAction) -> None:
+        self.undo_manager.publish(action)
+        toast = Adw.Toast(title=message, button_label="Undo", timeout=8)
+        toast.connect(
+            "button-clicked",
+            lambda _toast: self._undo_action(action),
+        )
+        self.toast_overlay.add_toast(toast)
+
+    def _undo_action(self, action: UndoAction) -> None:
+        try:
+            message = self.undo_manager.undo(action)
+        except (UndoUnavailable, ValueError, KeyError) as exc:
+            message = str(exc)
+        else:
+            self.refresh_all()
+        self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=4))
+
+    def undo_latest(self) -> str:
+        message = self.undo_manager.undo_latest()
+        self.refresh_all()
+        return message
 
     def open_settings(self) -> None:
         row = self.navigation.get_row_at_index(

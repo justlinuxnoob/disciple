@@ -33,6 +33,7 @@ class Note:
     tags: str
     project_id: int | None
     project_name: str | None
+    is_context: bool
     use_as_context: bool
     always_include: bool
     created_at: str
@@ -115,6 +116,7 @@ def _note_from_row(row: sqlite3.Row) -> Note:
         tags=row["tags"],
         project_id=row["project_id"] if "project_id" in keys else None,
         project_name=row["project_name"] if "project_name" in keys else None,
+        is_context=bool(row["is_context"]),
         use_as_context=bool(row["use_as_context"]),
         always_include=bool(row["always_include"]),
         created_at=row["created_at"],
@@ -245,9 +247,12 @@ class Database:
         tags: str = "",
         *,
         project_id: int | None = None,
+        is_context: bool = False,
         use_as_context: bool = False,
         always_include: bool = False,
     ) -> Note:
+        if use_as_context:
+            is_context = True
         if always_include and not use_as_context:
             raise ValueError("Always-included notes must be enabled as context.")
         if project_id is not None:
@@ -257,15 +262,16 @@ class Database:
         cursor = self.connection.execute(
             """
             INSERT INTO notes(
-                title, body, tags, use_as_context, always_include,
+                title, body, tags, is_context, use_as_context, always_include,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 clean_title,
                 body,
                 tags.strip(),
+                int(is_context),
                 int(use_as_context),
                 int(always_include),
                 now,
@@ -296,6 +302,7 @@ class Database:
         tags: str,
         *,
         project_id: int | None | object = _UNSET,
+        is_context: bool | None = None,
         use_as_context: bool | None = None,
         always_include: bool | None = None,
     ) -> Note:
@@ -312,23 +319,31 @@ class Database:
         selected_context = (
             existing.use_as_context if use_as_context is None else use_as_context
         )
+        selected_is_context = (
+            existing.is_context if is_context is None else is_context
+        )
+        if selected_context:
+            selected_is_context = True
         selected_always = (
             existing.always_include if always_include is None else always_include
         )
         if selected_always and not selected_context:
             raise ValueError("Always-included notes must be enabled as context.")
+        if not selected_is_context and (selected_context or selected_always):
+            raise ValueError("Normal notes cannot be enabled as assistant context.")
         clean_title = title.strip() or "Untitled"
         cursor = self.connection.execute(
             """
             UPDATE notes
-            SET title = ?, body = ?, tags = ?, use_as_context = ?,
-                always_include = ?, updated_at = ?
+            SET title = ?, body = ?, tags = ?, is_context = ?,
+                use_as_context = ?, always_include = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 clean_title,
                 body,
                 tags.strip(),
+                int(selected_is_context),
                 int(selected_context),
                 int(selected_always),
                 _utc_now(),
@@ -355,11 +370,27 @@ class Database:
             raise KeyError(f"Note {note_id} does not exist.")
         self.connection.commit()
 
-    def list_notes(self, search: str = "") -> list[Note]:
+    def list_notes(
+        self,
+        search: str = "",
+        *,
+        context_only: bool = False,
+        normal_only: bool = False,
+    ) -> list[Note]:
+        if context_only and normal_only:
+            raise ValueError("A note list cannot be both context-only and normal-only.")
         tokens = re.findall(r"[^\W_]+", search, flags=re.UNICODE)
+        context_sql = (
+            " WHERE notes.is_context = 1"
+            if context_only
+            else " WHERE notes.is_context = 0"
+            if normal_only
+            else ""
+        )
         if not tokens:
             rows = self.connection.execute(
-                f"{_NOTE_SELECT} ORDER BY notes.updated_at DESC, notes.id DESC"
+                f"{_NOTE_SELECT}{context_sql} "
+                "ORDER BY notes.updated_at DESC, notes.id DESC"
             ).fetchall()
         else:
             query = " AND ".join(f'"{token.replace(chr(34), chr(34) * 2)}"*' for token in tokens)
@@ -373,11 +404,49 @@ class Database:
                 LEFT JOIN project_notes ON project_notes.note_id = notes.id
                 LEFT JOIN projects ON projects.id = project_notes.project_id
                 WHERE notes_fts MATCH ?
+                  AND (? = 0 OR notes.is_context = 1)
+                  AND (? = 0 OR notes.is_context = 0)
                 ORDER BY bm25(notes_fts), notes.updated_at DESC
                 """,
-                (query,),
+                (query, int(context_only), int(normal_only)),
             ).fetchall()
         return [_note_from_row(row) for row in rows]
+
+    def restore_note(self, note: Note) -> Note:
+        """Restore the exact persisted fields captured before a reversible edit."""
+        self.get_note(note.id)
+        if note.project_id is not None:
+            self.get_project(note.project_id)
+        self.connection.execute(
+            """
+            UPDATE notes
+            SET title = ?, body = ?, tags = ?, is_context = ?,
+                use_as_context = ?, always_include = ?,
+                created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                note.title,
+                note.body,
+                note.tags,
+                int(note.is_context),
+                int(note.use_as_context),
+                int(note.always_include),
+                note.created_at,
+                note.updated_at,
+                note.id,
+            ),
+        )
+        self.connection.execute(
+            "DELETE FROM project_notes WHERE note_id = ?", (note.id,)
+        )
+        if note.project_id is not None:
+            self.connection.execute(
+                "INSERT INTO project_notes(project_id, note_id) VALUES (?, ?)",
+                (note.project_id, note.id),
+            )
+        self.connection.commit()
+        return self.get_note(note.id)
 
     def list_always_context_notes(self, limit: int = 5) -> list[Note]:
         rows = self.connection.execute(
@@ -560,6 +629,33 @@ class Database:
             raise KeyError(f"Habit {habit_id} does not exist.")
         self.connection.commit()
 
+    def restore_habit(self, habit: Habit) -> Habit:
+        """Restore the exact persisted fields captured before a reversible edit."""
+        self.get_habit(habit.id)
+        self.connection.execute(
+            """
+            UPDATE habits
+            SET name = ?, recurrence = ?, weekdays = ?, start_date = ?,
+                end_date = ?, non_negotiable = ?, archived = ?,
+                created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                habit.name,
+                habit.recurrence,
+                ",".join(str(day) for day in habit.weekdays),
+                habit.start_date.isoformat() if habit.start_date else None,
+                habit.end_date.isoformat() if habit.end_date else None,
+                int(habit.non_negotiable),
+                int(habit.archived),
+                habit.created_at,
+                habit.updated_at,
+                habit.id,
+            ),
+        )
+        self.connection.commit()
+        return self.get_habit(habit.id)
+
     def delete_habit(self, habit_id: int) -> None:
         cursor = self.connection.execute(
             "DELETE FROM habits WHERE id = ?", (habit_id,)
@@ -577,6 +673,18 @@ class Database:
             (habit_id, on_date.isoformat()),
         ).fetchone()
         return row is not None
+
+    def habit_completion_timestamp(
+        self, habit_id: int, on_date: date
+    ) -> str | None:
+        row = self.connection.execute(
+            """
+            SELECT completed_at FROM habit_completions
+            WHERE habit_id = ? AND completed_date = ?
+            """,
+            (habit_id, on_date.isoformat()),
+        ).fetchone()
+        return str(row["completed_at"]) if row is not None else None
 
     def set_habit_complete(
         self, habit_id: int, on_date: date, completed: bool
@@ -598,6 +706,31 @@ class Database:
                 WHERE habit_id = ? AND completed_date = ?
                 """,
                 (habit_id, on_date.isoformat()),
+            )
+        self.connection.commit()
+
+    def restore_habit_completion(
+        self,
+        habit_id: int,
+        on_date: date,
+        completed_at: str | None,
+    ) -> None:
+        self.get_habit(habit_id)
+        self.connection.execute(
+            """
+            DELETE FROM habit_completions
+            WHERE habit_id = ? AND completed_date = ?
+            """,
+            (habit_id, on_date.isoformat()),
+        )
+        if completed_at is not None:
+            self.connection.execute(
+                """
+                INSERT INTO habit_completions(
+                    habit_id, completed_date, completed_at
+                ) VALUES (?, ?, ?)
+                """,
+                (habit_id, on_date.isoformat(), completed_at),
             )
         self.connection.commit()
 
@@ -720,6 +853,29 @@ class Database:
         if cursor.rowcount == 0:
             raise KeyError(f"Project {project_id} does not exist.")
         self.connection.commit()
+
+    def restore_project(self, project: Project) -> Project:
+        """Restore the exact persisted fields captured before a reversible edit."""
+        self.get_project(project.id)
+        self.connection.execute(
+            """
+            UPDATE projects
+            SET name = ?, description = ?, status = ?, archived = ?,
+                created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                project.name,
+                project.description,
+                project.status,
+                int(project.archived),
+                project.created_at,
+                project.updated_at,
+                project.id,
+            ),
+        )
+        self.connection.commit()
+        return self.get_project(project.id)
 
     def delete_project(self, project_id: int) -> None:
         cursor = self.connection.execute(
@@ -857,6 +1013,35 @@ class Database:
         if cursor.rowcount == 0:
             raise KeyError(f"Event {event_id} does not exist.")
         self.connection.commit()
+
+    def restore_event(self, event: CalendarEvent) -> CalendarEvent:
+        """Restore the exact persisted fields captured before a reversible edit."""
+        self.get_event(event.id)
+        if event.project_id is not None:
+            self.get_project(event.project_id)
+        self.connection.execute(
+            """
+            UPDATE calendar_events
+            SET title = ?, description = ?, start_datetime = ?,
+                end_datetime = ?, all_day = ?, recurrence = ?,
+                project_id = ?, created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                event.title,
+                event.description,
+                event.start_datetime.isoformat(timespec="minutes"),
+                event.end_datetime.isoformat(timespec="minutes"),
+                int(event.all_day),
+                event.recurrence,
+                event.project_id,
+                event.created_at,
+                event.updated_at,
+                event.id,
+            ),
+        )
+        self.connection.commit()
+        return self.get_event(event.id)
 
     def list_events(
         self,

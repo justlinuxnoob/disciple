@@ -10,6 +10,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
 from disciple.db import Database, Habit
+from disciple.undo import UndoAction
 from disciple.views.confirmation import present_confirmation
 
 
@@ -18,10 +19,16 @@ WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 class HabitsPage(Gtk.Box):
-    def __init__(self, database: Database, on_changed: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        database: Database,
+        on_changed: Callable[[], None],
+        on_undo: Callable[[str, UndoAction], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.database = database
         self.on_changed = on_changed
+        self.on_undo = on_undo or (lambda _message, _action: None)
         self.archived_view = False
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -181,7 +188,15 @@ class HabitsPage(Gtk.Box):
         self.refresh()
 
     def _restore(self, habit_id: int) -> None:
+        before = self.database.get_habit(habit_id)
         self.database.set_habit_archived(habit_id, False)
+        self.on_undo(
+            f'Restored “{before.name}”.',
+            UndoAction(
+                f'restoring “{before.name}”',
+                lambda database, before=before: database.restore_habit(before),
+            ),
+        )
         self.on_changed()
 
     def _confirm_delete(self, habit: Habit) -> None:
@@ -217,18 +232,18 @@ class HabitsPage(Gtk.Box):
         self._open_editor(None)
 
     def _on_archive(self, _button: Gtk.Button, habit_id: int) -> None:
-        habit = self.database.get_habit(habit_id)
-        present_confirmation(
-            self,
-            heading="Archive habit?",
-            changes=(f'Habit: “{habit.name}”', "Completion history will be kept."),
-            confirm_label="Archive",
-            on_confirm=lambda: self._archive(habit_id),
-            destructive=True,
-        )
+        self._archive(habit_id)
 
     def _archive(self, habit_id: int) -> None:
+        before = self.database.get_habit(habit_id)
         self.database.set_habit_archived(habit_id)
+        self.on_undo(
+            f'Archived “{before.name}”.',
+            UndoAction(
+                f'archiving “{before.name}”',
+                lambda database, before=before: database.restore_habit(before),
+            ),
+        )
         self.on_changed()
 
     def _on_complete(
@@ -237,7 +252,23 @@ class HabitsPage(Gtk.Box):
         habit_id: int,
         today: date,
     ) -> None:
+        before = self.database.habit_completion_timestamp(habit_id, today)
         self.database.set_habit_complete(habit_id, today, button.get_active())
+        habit = self.database.get_habit(habit_id)
+        self.on_undo(
+            (
+                f'Marked “{habit.name}” done for today.'
+                if button.get_active()
+                else f'Marked “{habit.name}” not done for today.'
+            ),
+            UndoAction(
+                f'changing today’s completion for “{habit.name}”',
+                lambda database, habit_id=habit_id, today=today,
+                before=before: database.restore_habit_completion(
+                    habit_id, today, before
+                ),
+            ),
+        )
         self.on_changed()
 
     def _open_editor(self, habit: Habit | None) -> None:
@@ -248,34 +279,23 @@ class HabitsPage(Gtk.Box):
         ).present()
 
     def _save_habit(self, habit: Habit | None, values: dict[str, object]) -> None:
-        recurrence = values["recurrence"]
-        if recurrence == "daily":
-            schedule = "Every day"
-        else:
-            schedule = " · ".join(
-                WEEKDAY_NAMES[day] for day in values["weekdays"]
+        if habit is None:
+            saved = self.database.create_habit(**values)
+            action = UndoAction(
+                f'creating habit “{saved.name}”',
+                lambda database, habit_id=saved.id: database.delete_habit(habit_id),
             )
-        changes = (
-            f'Habit: “{str(values["name"]).strip()}”',
-            f"Schedule: {schedule}",
-            "Non-negotiable: "
-            + ("yes" if values["non_negotiable"] else "no"),
-        )
-
-        def commit() -> None:
-            if habit is None:
-                self.database.create_habit(**values)
-            else:
-                self.database.update_habit(habit.id, **values)
-            self.on_changed()
-
-        present_confirmation(
-            self,
-            heading="Create habit?" if habit is None else "Update habit schedule?",
-            changes=changes,
-            confirm_label="Create" if habit is None else "Update",
-            on_confirm=commit,
-        )
+            message = f'Created habit “{saved.name}”.'
+        else:
+            before = self.database.get_habit(habit.id)
+            saved = self.database.update_habit(habit.id, **values)
+            action = UndoAction(
+                f'editing habit “{saved.name}”',
+                lambda database, before=before: database.restore_habit(before),
+            )
+            message = f'Saved changes to “{saved.name}”.'
+        self.on_undo(message, action)
+        self.on_changed()
 
 
 class HabitEditor(Adw.Dialog):

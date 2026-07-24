@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 import gi
 
@@ -8,7 +9,9 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
+from disciple.action_policy import replaces_substantial_content
 from disciple.db import Database, Note
+from disciple.undo import UndoAction
 from disciple.views.confirmation import present_confirmation
 
 
@@ -17,11 +20,14 @@ class NotesPage(Gtk.Box):
         self,
         database: Database,
         on_changed: Callable[[], None] | None = None,
+        on_undo: Callable[[str, UndoAction], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.database = database
         self.on_changed = on_changed or (lambda: None)
+        self.on_undo = on_undo or (lambda _message, _action: None)
         self.current_note_id: int | None = None
+        self.context_view = False
         self.projects = []
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -29,19 +35,37 @@ class NotesPage(Gtk.Box):
         title_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True
         )
-        title = Gtk.Label(label="Notes", xalign=0)
-        title.add_css_class("page-title")
-        title_box.append(title)
-        subtitle = Gtk.Label(label="Write it down. Find it later.", xalign=0)
-        subtitle.add_css_class("page-subtitle")
-        title_box.append(subtitle)
+        self.page_title = Gtk.Label(label="Notes", xalign=0)
+        self.page_title.add_css_class("page-title")
+        title_box.append(self.page_title)
+        self.page_subtitle = Gtk.Label(
+            label="Write it down. Find it later.", xalign=0
+        )
+        self.page_subtitle.add_css_class("page-subtitle")
+        title_box.append(self.page_subtitle)
         header.append(title_box)
-        new_button = Gtk.Button(label="New note")
-        new_button.add_css_class("suggested-action")
-        new_button.set_valign(Gtk.Align.CENTER)
-        new_button.connect("clicked", self._on_new)
-        header.append(new_button)
+        self.new_button = Gtk.Button(label="New note")
+        self.new_button.add_css_class("suggested-action")
+        self.new_button.set_valign(Gtk.Align.CENTER)
+        self.new_button.connect("clicked", self._on_new)
+        header.append(self.new_button)
         self.append(header)
+
+        modes = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=3,
+            halign=Gtk.Align.START,
+        )
+        modes.add_css_class("mode-switch")
+        modes.set_margin_start(32)
+        modes.set_margin_bottom(12)
+        self.notes_mode = Gtk.ToggleButton(label="Notes", active=True)
+        context_mode = Gtk.ToggleButton(label="Assistant Context")
+        context_mode.set_group(self.notes_mode)
+        context_mode.connect("toggled", self._on_context_view)
+        modes.append(self.notes_mode)
+        modes.append(context_mode)
+        self.append(modes)
 
         body = Gtk.Paned(
             orientation=Gtk.Orientation.HORIZONTAL,
@@ -145,8 +169,15 @@ class NotesPage(Gtk.Box):
         context_card.add_css_class("context-options")
         context_card.append(
             self._switch_row(
-                "Use as assistant context",
-                "Only retrieve this note when it is relevant.",
+                "Keep in Assistant Context",
+                "Move this note into or out of the visible context area.",
+                "context_note_switch",
+            )
+        )
+        context_card.append(
+            self._switch_row(
+                "Enabled for assistant",
+                "Allow relevant local retrieval for model requests.",
                 "context_switch",
             )
         )
@@ -156,6 +187,9 @@ class NotesPage(Gtk.Box):
                 "Include within the small context budget on every request.",
                 "always_switch",
             )
+        )
+        self.context_note_switch.connect(
+            "notify::active", self._on_context_note_toggled
         )
         self.context_switch.connect("notify::active", self._on_context_toggled)
         editor.append(context_card)
@@ -237,7 +271,11 @@ class NotesPage(Gtk.Box):
         while child := self.note_list.get_first_child():
             self.note_list.remove(child)
 
-        notes = self.database.list_notes(self.search.get_text())
+        notes = self.database.list_notes(
+            self.search.get_text(),
+            context_only=self.context_view,
+            normal_only=not self.context_view,
+        )
         for note in notes:
             row = self._note_row(note)
             self.note_list.append(row)
@@ -250,7 +288,11 @@ class NotesPage(Gtk.Box):
                 label=(
                     "No matching notes."
                     if self.search.get_text().strip()
-                    else "No notes yet."
+                    else (
+                        "No Assistant Context yet."
+                        if self.context_view
+                        else "No notes yet."
+                    )
                 ),
                 xalign=0,
             )
@@ -278,14 +320,37 @@ class NotesPage(Gtk.Box):
         title.add_css_class("item-title")
         content.append(title)
 
-        if note.use_as_context:
+        if note.is_context:
             badge = Gtk.Label(
-                label="Always context" if note.always_include else "Context",
+                label=(
+                    "Always included"
+                    if note.always_include
+                    else "Relevant when searched"
+                    if note.use_as_context
+                    else "Disabled"
+                ),
                 xalign=0,
                 halign=Gtk.Align.START,
             )
             badge.add_css_class("accent-badge")
             content.append(badge)
+
+        if self.context_view:
+            metadata: list[str] = []
+            if note.project_name:
+                metadata.append(note.project_name)
+            try:
+                updated = datetime.fromisoformat(note.updated_at).astimezone()
+                metadata.append(f"Updated {updated.strftime('%b %-d, %Y')}")
+            except ValueError:
+                metadata.append("Updated recently")
+            details = Gtk.Label(
+                label=" · ".join(metadata),
+                xalign=0,
+                ellipsize=3,
+            )
+            details.add_css_class("muted")
+            content.append(details)
 
         excerpt_text = " ".join(note.body.split()) or "Empty note"
         excerpt = Gtk.Label(
@@ -305,9 +370,11 @@ class NotesPage(Gtk.Box):
         self.title_entry.set_text("")
         self.tags_entry.set_text("")
         self.refresh_projects()
-        self.context_switch.set_active(False)
+        self.context_note_switch.set_active(self.context_view)
+        self.context_switch.set_active(self.context_view)
         self.always_switch.set_active(False)
-        self.always_switch.set_sensitive(False)
+        self.context_switch.set_sensitive(self.context_view)
+        self.always_switch.set_sensitive(self.context_view)
         self.body_view.get_buffer().set_text("")
         self.delete_button.set_visible(False)
         self.editor_stack.set_visible_child_name("editor")
@@ -323,6 +390,7 @@ class NotesPage(Gtk.Box):
         self.title_entry.set_text(note.title)
         self.tags_entry.set_text(note.tags)
         self.refresh_projects(note.project_id)
+        self.context_note_switch.set_active(note.is_context)
         self.context_switch.set_active(note.use_as_context)
         self.always_switch.set_active(note.always_include)
         self.always_switch.set_sensitive(note.use_as_context)
@@ -340,34 +408,26 @@ class NotesPage(Gtk.Box):
             "body": body,
             "tags": self.tags_entry.get_text(),
             "project_id": project.id if project is not None else None,
+            "is_context": self.context_note_switch.get_active(),
             "use_as_context": self.context_switch.get_active(),
             "always_include": self.always_switch.get_active(),
         }
-        needs_confirmation = (
-            self.current_note_id is not None or values["use_as_context"]
-        )
-        if needs_confirmation:
-            changes = (
-                f'Title: “{values["title"].strip() or "Untitled"}”',
-                f'Project: {project.name if project is not None else "(none)"}',
-                "Assistant context: "
-                + ("enabled" if values["use_as_context"] else "disabled"),
-                "Always include: "
-                + ("yes" if values["always_include"] else "no"),
-            )
-            present_confirmation(
-                self,
-                heading=(
-                    "Save personal context?"
-                    if values["use_as_context"]
-                    else "Update note?"
-                ),
-                changes=changes,
-                confirm_label="Save",
-                on_confirm=lambda: self._commit_save(values),
-            )
-        else:
-            self._commit_save(values)
+        if self.current_note_id is not None:
+            existing = self.database.get_note(self.current_note_id)
+            if replaces_substantial_content(existing.body, body):
+                present_confirmation(
+                    self,
+                    heading="Replace most of this note?",
+                    changes=(
+                        f'Note: “{existing.title}”',
+                        "Most of the existing content will be replaced.",
+                    ),
+                    confirm_label="Replace",
+                    on_confirm=lambda: self._commit_save(values),
+                    destructive=True,
+                )
+                return
+        self._commit_save(values)
 
     def _commit_save(self, values: dict[str, object]) -> None:
         if self.current_note_id is None:
@@ -376,28 +436,78 @@ class NotesPage(Gtk.Box):
                 values["body"],
                 values["tags"],
                 project_id=values["project_id"],
+                is_context=values["is_context"],
                 use_as_context=values["use_as_context"],
                 always_include=values["always_include"],
+            )
+            action = UndoAction(
+                f'saving note “{note.title}”',
+                lambda database, note_id=note.id: database.delete_note(note_id),
             )
             self.current_note_id = note.id
             self.delete_button.set_visible(True)
         else:
+            before = self.database.get_note(self.current_note_id)
             note = self.database.update_note(
                 self.current_note_id,
                 values["title"],
                 values["body"],
                 values["tags"],
                 project_id=values["project_id"],
+                is_context=values["is_context"],
                 use_as_context=values["use_as_context"],
                 always_include=values["always_include"],
             )
+            action = UndoAction(
+                f'editing note “{note.title}”',
+                lambda database, before=before: database.restore_note(before),
+            )
         self.title_entry.set_text(note.title)
-        self.refresh_list(select_id=note.id)
+        if note.is_context != self.context_view:
+            self.current_note_id = None
+            self.editor_stack.set_visible_child_name("empty")
+            self.refresh_list()
+        else:
+            self.refresh_list(select_id=note.id)
+        self.on_undo(f'Saved note “{note.title}”.', action)
         self.on_changed()
+
+    def _on_context_view(self, button: Gtk.ToggleButton) -> None:
+        self.context_view = button.get_active()
+        self.current_note_id = None
+        self.editor_stack.set_visible_child_name("empty")
+        self.page_title.set_label(
+            "Assistant Context" if self.context_view else "Notes"
+        )
+        self.page_subtitle.set_label(
+            "Everything Disciple may use as personal context."
+            if self.context_view
+            else "Write it down. Find it later."
+        )
+        self.new_button.set_label(
+            "New context" if self.context_view else "New note"
+        )
+        self.search.set_placeholder_text(
+            "Search Assistant Context"
+            if self.context_view
+            else "Search notes"
+        )
+        self.refresh_list()
+
+    def _on_context_note_toggled(
+        self, switch: Gtk.Switch, _param: object
+    ) -> None:
+        active = switch.get_active()
+        self.context_switch.set_sensitive(active)
+        if not active:
+            self.context_switch.set_active(False)
+            self.always_switch.set_active(False)
 
     def _on_context_toggled(self, switch: Gtk.Switch, _param: object) -> None:
         active = switch.get_active()
-        self.always_switch.set_sensitive(active)
+        self.always_switch.set_sensitive(
+            active and self.context_note_switch.get_active()
+        )
         if not active:
             self.always_switch.set_active(False)
 

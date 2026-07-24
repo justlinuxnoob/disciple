@@ -8,6 +8,8 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
+from disciple.undo import UndoAction, UndoManager, UndoUnavailable
+
 
 def present_confirmation(
     parent: Gtk.Widget,
@@ -50,7 +52,7 @@ class ConfirmationCard(Gtk.Box):
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.add_css_class("confirmation-card")
-        title = Gtk.Label(label="Confirm proposed changes", xalign=0)
+        title = Gtk.Label(label="Review this change", xalign=0)
         title.add_css_class("item-title")
         self.append(title)
         for change in changes:
@@ -107,3 +109,53 @@ class ConfirmationCard(Gtk.Box):
         )
         label.add_css_class("muted")
         self.append(label)
+
+
+class UndoResultCard(Gtk.Box):
+    """Compact committed action result with a one-shot Undo button."""
+
+    def __init__(
+        self,
+        *,
+        message: str,
+        action: UndoAction,
+        manager: UndoManager,
+        on_undone: Callable[[], None],
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.add_css_class("action-result")
+        self.message = Gtk.Label(
+            label=message,
+            xalign=0,
+            wrap=True,
+            wrap_mode=Gtk.WrapMode.CHAR,
+            hexpand=True,
+        )
+        self.append(self.message)
+        self.undo_button = Gtk.Button(label="Undo")
+        self.undo_button.add_css_class("flat")
+        self.undo_button.connect(
+            "clicked",
+            self._undo,
+            action,
+            manager,
+            on_undone,
+        )
+        self.append(self.undo_button)
+
+    def _undo(
+        self,
+        _button: Gtk.Button,
+        action: UndoAction,
+        manager: UndoManager,
+        on_undone: Callable[[], None],
+    ) -> None:
+        self.undo_button.set_sensitive(False)
+        try:
+            result = manager.undo(action)
+        except (UndoUnavailable, ValueError, KeyError) as exc:
+            self.message.set_label(str(exc))
+            return
+        self.message.set_label(result)
+        self.undo_button.set_visible(False)
+        on_undone()

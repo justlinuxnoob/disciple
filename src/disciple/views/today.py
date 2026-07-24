@@ -11,13 +11,20 @@ from gi.repository import Gtk
 from disciple.dates import local_timezone
 from disciple.db import Database, DueHabit
 from disciple.settings import configured_timezone_name
+from disciple.undo import UndoAction
 
 
 class TodayPage(Gtk.Box):
-    def __init__(self, database: Database, on_habits_changed: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        database: Database,
+        on_habits_changed: Callable[[], None],
+        on_undo: Callable[[str, UndoAction], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.database = database
         self.on_habits_changed = on_habits_changed
+        self.on_undo = on_undo or (lambda _message, _action: None)
 
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         header.add_css_class("page-header")
@@ -165,5 +172,22 @@ class TodayPage(Gtk.Box):
         habit_id: int,
         on_date: date,
     ) -> None:
+        previous = self.database.habit_completion_timestamp(habit_id, on_date)
         self.database.set_habit_complete(habit_id, on_date, button.get_active())
+        habit = self.database.get_habit(habit_id)
+        action = UndoAction(
+            f'changing today’s completion for “{habit.name}”',
+            lambda database, habit_id=habit_id, on_date=on_date,
+            previous=previous: database.restore_habit_completion(
+                habit_id, on_date, previous
+            ),
+        )
+        self.on_undo(
+            (
+                f'Marked “{habit.name}” done for today.'
+                if button.get_active()
+                else f'Marked “{habit.name}” not done for today.'
+            ),
+            action,
+        )
         self.on_habits_changed()

@@ -9,6 +9,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
 from disciple.db import Database, Project
+from disciple.undo import UndoAction
 from disciple.views.confirmation import present_confirmation
 
 
@@ -16,10 +17,16 @@ STATUSES = ("active", "paused", "completed")
 
 
 class ProjectsPage(Gtk.Box):
-    def __init__(self, database: Database, on_changed: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        database: Database,
+        on_changed: Callable[[], None],
+        on_undo: Callable[[str, UndoAction], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.database = database
         self.on_changed = on_changed
+        self.on_undo = on_undo or (lambda _message, _action: None)
         self.archived_view = False
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -149,7 +156,7 @@ class ProjectsPage(Gtk.Box):
             )
             archive.add_css_class("flat")
             archive.connect(
-                "clicked", lambda _button: self._confirm_archive(project)
+                "clicked", lambda _button: self._archive(project.id)
             )
             top.append(archive)
         card.append(top)
@@ -196,39 +203,36 @@ class ProjectsPage(Gtk.Box):
     def _confirm_save(
         self, project: Project | None, values: dict[str, str]
     ) -> None:
-        changes = (
-            f'Name: “{values["name"].strip()}”',
-            f'Status: {values["status"]}',
-            f'Description: {values["description"].strip() or "(none)"}',
-        )
-
-        def commit() -> None:
-            if project is None:
-                self.database.create_project(**values)
-            else:
-                self.database.update_project(project.id, **values)
-            self.on_changed()
-
-        present_confirmation(
-            self,
-            heading="Create project?" if project is None else "Update project?",
-            changes=changes,
-            confirm_label="Create" if project is None else "Update",
-            on_confirm=commit,
-        )
-
-    def _confirm_archive(self, project: Project) -> None:
-        present_confirmation(
-            self,
-            heading="Archive project?",
-            changes=(f'Project: “{project.name}”', "It will leave the active list."),
-            confirm_label="Archive",
-            on_confirm=lambda: self._archive(project.id),
-            destructive=True,
-        )
+        if project is None:
+            saved = self.database.create_project(**values)
+            action = UndoAction(
+                f'creating project “{saved.name}”',
+                lambda database, project_id=saved.id: database.delete_project(
+                    project_id
+                ),
+            )
+            message = f'Created project “{saved.name}”.'
+        else:
+            before = self.database.get_project(project.id)
+            saved = self.database.update_project(project.id, **values)
+            action = UndoAction(
+                f'editing project “{saved.name}”',
+                lambda database, before=before: database.restore_project(before),
+            )
+            message = f'Saved changes to project “{saved.name}”.'
+        self.on_undo(message, action)
+        self.on_changed()
 
     def _archive(self, project_id: int) -> None:
+        before = self.database.get_project(project_id)
         self.database.set_project_archived(project_id)
+        self.on_undo(
+            f'Archived “{before.name}”.',
+            UndoAction(
+                f'archiving “{before.name}”',
+                lambda database, before=before: database.restore_project(before),
+            ),
+        )
         self.on_changed()
 
     def _on_archive_view(self, button: Gtk.ToggleButton) -> None:
@@ -236,7 +240,15 @@ class ProjectsPage(Gtk.Box):
         self.refresh()
 
     def _restore(self, project_id: int) -> None:
+        before = self.database.get_project(project_id)
         self.database.set_project_archived(project_id, False)
+        self.on_undo(
+            f'Restored “{before.name}”.',
+            UndoAction(
+                f'restoring “{before.name}”',
+                lambda database, before=before: database.restore_project(before),
+            ),
+        )
         self.on_changed()
 
     def _confirm_delete(self, project: Project) -> None:
@@ -278,7 +290,7 @@ class ProjectEditor(Adw.Dialog):
         cancel = Gtk.Button(label="Cancel")
         cancel.connect("clicked", lambda _button: self.close())
         header.pack_start(cancel)
-        save = Gtk.Button(label="Continue")
+        save = Gtk.Button(label="Save")
         save.add_css_class("suggested-action")
         save.connect("clicked", self._save)
         header.pack_end(save)

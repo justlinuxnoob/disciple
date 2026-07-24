@@ -27,8 +27,8 @@ Disciple exits, manage the operating system, or execute shell commands.
   key.
 - Calm and direct: every visible control solves an ordinary daily-use problem.
 - Native: GTK4 and Libadwaita provide Linux-native behavior and accessibility.
-- User controlled: destructive and important modifying actions are explicit
-  and confirmed.
+- User controlled: clear reversible changes happen directly and expose Undo;
+  permanent deletion and meaningfully disruptive replacement remain confirmed.
 - Deliberate context: ordinary notes and conversations never become permanent
   assistant memory automatically.
 - Small and understandable: one developer should be able to reason about the
@@ -53,24 +53,31 @@ Disciple entity names route likely organizer requests to a separate internal
 action path; ordinary questions use normal chat. `/do` and `/ask` are optional
 overrides, and genuinely ambiguous requests receive one short clarification.
 The action path exposes only a small validated allowlist for Disciple data and
-has no operating-system access. Important writes require confirmation, and
-success is shown only after SQLite commits the change.
+has no operating-system access. Clear reversible writes run after local
+validation and expose a one-shot Undo action. Permanent deletion, substantial
+content replacement, conflict resolution, and disruptive ambiguity still
+require confirmation. Success is shown only after SQLite commits the change.
 
 ## Personal context
 
-Notes are the visible and editable home for personal context. A note can be:
+The Notes page includes a clearly labeled Assistant Context tab. It is the
+visible and editable home for every personal fact Disciple may send to a model.
+A note can be:
 
 - A normal private note, which is never sent to a model.
+- Assistant Context but currently disabled.
 - Enabled for relevant assistant context.
 - Enabled and marked to be included in every request, within strict limits.
 
-The user controls these properties from the Notes editor and can disable them
-at any time. Context may include preferences, routines, goals, limitations,
-working style, or lifestyle information the user explicitly chooses to save.
+The user can create, edit, disable, re-enable, search, convert, or permanently
+delete these visible notes, and can change their linked project and context
+mode. Context may include preferences, routines, goals, limitations, working
+style, or lifestyle information the user explicitly chooses to save.
 
 Disciple never silently extracts memories from ordinary conversations. When the
-user explicitly asks Disciple to remember something, it proposes a visible
-context note and asks for confirmation before saving it.
+user explicitly asks Disciple to remember something, it saves a visible context
+note and offers Undo. When discussion merely suggests a possible preference,
+Disciple asks whether it should remember it before saving anything.
 
 For each model request, Disciple includes at most a few small always-included
 notes, retrieves a few relevant context-enabled notes using SQLite FTS5, and
@@ -79,8 +86,8 @@ database. Injected context is labeled as user-provided information and cannot
 override the system prompt.
 
 Suggestions must be grounded in saved context or current application data. They
-must not make changes without the same validated action and confirmation
-process used for direct control requests.
+must not make changes without the same validated and reversible action process
+used for direct organizer requests.
 
 ## AI request paths
 
@@ -92,7 +99,7 @@ Conversation and action processing remain separate internally:
   limited context, and only the compact Disciple action definitions.
 
 Both paths use the same visible chat sessions, history, input, context
-retrieval, and confirmation cards.
+retrieval, and result presentation.
 
 The AI layer is designed for small and future local models. It deliberately
 handles at most one application action per user message. The action request is
@@ -105,6 +112,26 @@ The OpenAI-compatible provider boundary can be configured inside Disciple.
 Groq remains the default, while a custom compatible endpoint can support a
 future already-running llama.cpp server without changing domain or control
 code. Environment variables remain process-local overrides.
+
+## Daily-use behavior
+
+Clear organizer requests feel like ordinary application commands, not agent
+workflows. Creating or editing a note, habit, project, or calendar event;
+completing a habit; archiving or restoring an item; and explicitly saving
+Assistant Context all commit immediately after validation. A compact result
+describes the committed change and offers one-shot Undo based on the exact
+previous database state. Internal tool names, JSON, routing, and workflow labels
+never appear during successful use.
+
+“Save this conversation as a note” creates a concise normal note from recent
+chat context, with a short title, summary, decisions, and useful next steps. A
+named project is linked when it can be identified unambiguously. It does not
+store a raw transcript unless the user explicitly asks for one, and it never
+turns into Assistant Context unless the request explicitly asks to remember or
+save context.
+
+Calendar presents a real local month grid with event indicators, a selected-day
+agenda, and direct event editing. It remains deliberately internal and simple.
 
 ## Milestone 1
 
@@ -141,8 +168,9 @@ organizer domains:
   extra model request is made.
 - The unified chat routes explicit organizer requests to one bounded action,
   while normal questions continue to use streaming conversation.
-- Confirmations are stored in the same chat history. Each card can resolve only
-  once, and no model-authored activity or success narration is displayed.
+- Natural action results are stored in the same chat history. Short-lived Undo
+  controls are reconstructed as ordinary result text when a chat is reopened,
+  and no model-authored activity or success narration is displayed.
 - Archived projects and habits have separate browsers with restore and
   confirmed permanent deletion.
 - All local data can be exported to a versioned JSON file. Restore validates
@@ -157,6 +185,14 @@ organizer domains:
 - Provider API keys saved in the application are stored only through Linux
   Secret Service. If it is unavailable, the user may explicitly choose
   session-only memory storage; Disciple never falls back to plaintext.
+- Reversible local actions commit directly and expose one-shot Undo. Only
+  permanent or meaningfully disruptive changes ask for confirmation.
+- Notes includes a visible Assistant Context area; disabled context remains
+  inspectable but is excluded from model prompts.
+- Conversation summaries can be saved as concise normal notes and linked to an
+  existing project.
+- Calendar uses a real month grid and selected-day agenda backed by the local
+  event table.
 
 Streaming, cancellation, provider errors, validation failures, and canceled
 confirmations all stop cleanly. Partial assistant text is retained and a

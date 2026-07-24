@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from disciple.control import (
-    ControlActionService,
     ControlController,
     ControlError,
     execute_direct_read,
@@ -37,7 +36,7 @@ class FakeProvider:
         return next(self.responses)
 
 
-def test_write_stops_at_one_confirmation_without_continuation() -> None:
+def test_write_commits_once_without_continuation_and_can_undo() -> None:
     database = Database(":memory:")
     provider = FakeProvider(
         [
@@ -52,26 +51,24 @@ def test_write_stops_at_one_confirmation_without_continuation() -> None:
     )
     result = ControlController(database, provider).run("Add Gym.", now=NOW)
 
-    assert result.proposal is not None
+    assert result.changed and result.undo is not None
     assert provider.calls == 1
-    assert database.list_habits() == []
-    assert database.list_notes() == []
-    ControlActionService(database).confirm(result.proposal)
     assert [habit.name for habit in database.list_habits()] == ["Gym"]
+    assert database.list_notes() == []
+    result.undo.apply(database)
+    assert database.list_habits() == []
     assert database.list_notes() == []
     database.close()
 
 
-def test_duplicate_action_objects_normalize_to_one_proposal() -> None:
+def test_duplicate_action_objects_execute_only_once() -> None:
     database = Database(":memory:")
     duplicate = action("create_note", title="Once", body="Only once.")
     result = ControlController(
         database, FakeProvider([duplicate + "\n" + duplicate])
     ).run("Create a note.", now=NOW)
 
-    assert result.proposal is not None
-    assert database.list_notes() == []
-    ControlActionService(database).confirm(result.proposal)
+    assert result.changed and result.undo is not None
     assert [note.title for note in database.list_notes()] == ["Once"]
     database.close()
 
@@ -114,7 +111,7 @@ def test_action_prompt_exposes_only_route_allowed_tools() -> None:
         allowed_tools=("create_habit",),
     )
     prompt = provider.messages[0]["content"]
-    assert result.proposal is not None
+    assert result.changed
     assert "- create_habit " in prompt
     assert "- search_notes " not in prompt
     assert "- create_note " not in prompt

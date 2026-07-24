@@ -9,11 +9,6 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from disciple.chat_events import (
-    decode_event,
-    encode_proposal,
-    pending_from_event,
-)
 from disciple.chat_format import readable_markdown
 from disciple.chat_stream import StreamResult, stream_chat_response
 from disciple.chat_titles import derive_chat_title
@@ -30,9 +25,20 @@ from disciple.credentials import CredentialStore, default_credential_store
 from disciple.db import ChatMessage, ChatSession, Database
 from disciple.prompts import chat_system_prompt
 from disciple.provider import CancellationToken, OpenAICompatibleProvider, ProviderError
-from disciple.routing import ACTION, AMBIGUOUS, AMBIGUOUS_REPLY, route_message
+from disciple.routing import (
+    ACTION,
+    AMBIGUOUS,
+    AMBIGUOUS_REPLY,
+    UNDO,
+    route_message,
+)
 from disciple.settings import load_settings, provider_config
-from disciple.views.confirmation import ConfirmationCard, present_confirmation
+from disciple.undo import UndoAction, UndoManager, UndoUnavailable
+from disciple.views.confirmation import (
+    ConfirmationCard,
+    UndoResultCard,
+    present_confirmation,
+)
 
 
 class ChatPage(Gtk.Box):
@@ -44,6 +50,8 @@ class ChatPage(Gtk.Box):
         on_data_changed: Callable[[], None] | None = None,
         on_open_settings: Callable[[], None] | None = None,
         credentials: CredentialStore | None = None,
+        undo_manager: UndoManager | None = None,
+        on_undo_latest: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.set_hexpand(True)
@@ -52,6 +60,8 @@ class ChatPage(Gtk.Box):
         self.on_data_changed = on_data_changed or (lambda: None)
         self.on_open_settings = on_open_settings or (lambda: None)
         self.credentials = credentials or default_credential_store()
+        self.undo_manager = undo_manager or UndoManager(database)
+        self.on_undo_latest = on_undo_latest or self.undo_manager.undo_latest
         self.provider = OpenAICompatibleProvider(
             provider_config(database, self.credentials)
         )
@@ -62,7 +72,6 @@ class ChatPage(Gtk.Box):
         self._stream_label: Gtk.Label | None = None
         self._stream_text = ""
         self._control_busy = False
-        self._pending_commits: set[int] = set()
 
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         header.add_css_class("page-header")
@@ -346,30 +355,8 @@ class ChatPage(Gtk.Box):
             self.messages.append(welcome)
             return
         for message in history:
-            if message.role == "system":
-                event = decode_event(message.content)
-                if event is not None and event.get("type") == "proposal":
-                    self._append_event(message.id, event)
-            else:
+            if message.role != "system":
                 self._append_bubble(message.role, message.content)
-
-    def _append_event(self, message_id: int, event: dict[str, object]) -> None:
-        if event.get("type") == "proposal":
-            try:
-                pending = pending_from_event(event)
-            except (KeyError, TypeError, ValueError):
-                return
-            status = str(event.get("status", "pending"))
-            if status == "pending":
-                self._append_confirmation(pending, message_id)
-            else:
-                card = ConfirmationCard(
-                    changes=pending.changes,
-                    on_confirm=lambda: None,
-                    on_cancel=lambda: None,
-                )
-                card.resolve(str(event.get("result", status.title())))
-                self.messages.append(card)
 
     def _remove_welcome(self) -> None:
         first = self.messages.get_first_child()
@@ -427,7 +414,17 @@ class ChatPage(Gtk.Box):
         )
         self._append_bubble(message.role, message.content)
         self._derive_title(routed.message)
-        if routed.route == AMBIGUOUS:
+        if routed.route == UNDO:
+            try:
+                reply_text = self.on_undo_latest()
+            except (UndoUnavailable, ValueError, KeyError) as exc:
+                reply_text = str(exc)
+            reply = self.database.add_chat_message(
+                self.session_id, "assistant", reply_text
+            )
+            self._append_bubble(reply.role, reply.content)
+            self._refresh_sessions()
+        elif routed.route == AMBIGUOUS:
             reply = self.database.add_chat_message(
                 self.session_id, "assistant", AMBIGUOUS_REPLY
             )
@@ -542,7 +539,6 @@ class ChatPage(Gtk.Box):
             "get_today",
             "list_habits",
             "list_projects",
-            "list_events",
         }:
             threading.Thread(
                 target=self._request_direct_read,
@@ -586,10 +582,23 @@ class ChatPage(Gtk.Box):
                     "Actions require Disciple's on-disk application database."
                 )
             worker_database = Database(self.database.path)
+            history = worker_database.list_chat_messages(session_id, limit=24)
+            conversation = [
+                {"role": item.role, "content": item.content}
+                for item in history
+                if item.role in {"user", "assistant"}
+            ]
+            if (
+                conversation
+                and conversation[-1]["role"] == "user"
+                and conversation[-1]["content"] == content
+            ):
+                conversation.pop()
             result = ControlController(worker_database, self.provider).run(
                 content,
                 require_action=True,
                 allowed_tools=allowed_tools,
+                conversation=conversation,
             )
         except (ControlError, ProviderError) as exc:
             GLib.idle_add(self._show_control_error, session_id, exc)
@@ -613,69 +622,52 @@ class ChatPage(Gtk.Box):
         if result.changed:
             self.on_data_changed()
         if result.proposal is not None:
-            self._append_confirmation(result.proposal)
+            self._append_safety_confirmation(result.proposal)
             return GLib.SOURCE_REMOVE
         if result.reply:
             message = self.database.add_chat_message(
                 session_id, "assistant", result.reply
             )
-            self._append_bubble(message.role, message.content)
+            if result.undo is not None:
+                self._append_action_result(message.content, result.undo)
+            else:
+                self._append_bubble(message.role, message.content)
         self._control_busy = False
         self._set_ready(True)
         self._refresh_sessions()
         return GLib.SOURCE_REMOVE
 
-    def _append_confirmation(
-        self,
-        pending: PendingAction,
-        stored_message_id: int | None = None,
-    ) -> None:
+    def _append_safety_confirmation(self, pending: PendingAction) -> None:
+        """Confirm only substantial replacement or similarly disruptive writes."""
         self._remove_welcome()
-        if stored_message_id is None:
-            stored_message_id = self.database.add_chat_message(
-                self.session_id, "system", encode_proposal(pending)
-            ).id
         card: ConfirmationCard
 
         def confirm() -> None:
-            if stored_message_id in self._pending_commits:
-                return
-            self._pending_commits.add(stored_message_id)
             card.set_pending()
             try:
                 outcome = ControlActionService(self.database).confirm(pending)
             except (ValueError, KeyError, ControlError) as exc:
                 card.resolve(f"Could not save: {exc}")
-                self.database.update_chat_message(
-                    stored_message_id,
-                    encode_proposal(
-                        pending, status="failed", result=f"Could not save: {exc}"
-                    ),
-                )
-                self._pending_commits.discard(stored_message_id)
                 self._control_busy = False
                 self._set_ready(True)
                 return
-            card.resolve(outcome.message)
-            self.database.update_chat_message(
-                stored_message_id,
-                encode_proposal(
-                    pending, status="completed", result=outcome.message
-                ),
+            self.messages.remove(card)
+            message = self.database.add_chat_message(
+                self.session_id, "assistant", outcome.message
             )
+            if outcome.undo is not None:
+                self._append_action_result(message.content, outcome.undo)
+            else:
+                self._append_bubble(message.role, message.content)
             self.on_data_changed()
             self._control_busy = False
             self._set_ready(True)
 
         def cancel() -> None:
-            if stored_message_id in self._pending_commits:
-                return
-            self._pending_commits.add(stored_message_id)
-            reply = "Cancelled. No pending change was made."
+            reply = "Cancelled. No change was made."
             card.resolve(reply)
-            self.database.update_chat_message(
-                stored_message_id,
-                encode_proposal(pending, status="cancelled", result=reply),
+            self.database.add_chat_message(
+                self.session_id, "assistant", reply
             )
             self._control_busy = False
             self._set_ready(True)
@@ -684,6 +676,18 @@ class ChatPage(Gtk.Box):
             changes=pending.changes,
             on_confirm=confirm,
             on_cancel=cancel,
+        )
+        self.messages.append(card)
+        GLib.idle_add(self._scroll_to_bottom)
+
+    def _append_action_result(self, message: str, action: UndoAction) -> None:
+        self._remove_welcome()
+        self.undo_manager.publish(action)
+        card = UndoResultCard(
+            message=message,
+            action=action,
+            manager=self.undo_manager,
+            on_undone=self.on_data_changed,
         )
         self.messages.append(card)
         GLib.idle_add(self._scroll_to_bottom)
