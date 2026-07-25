@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 
 CHAT = "chat"
+GROUNDED_CHAT = "grounded_chat"
 ACTION = "action"
 AMBIGUOUS = "ambiguous"
 UNDO = "undo"
@@ -19,8 +20,8 @@ _ENTITIES = (
 )
 _ACTION_VERBS = (
     "add", "create", "save", "remember", "update", "edit", "change",
-    "move", "schedule", "mark", "complete", "list", "show", "search",
-    "find", "archive", "restore", "stop", "bring", "turn",
+    "move", "schedule", "mark", "complete", "list", "show", "search", "make",
+    "find", "archive", "restore", "stop", "bring", "turn", "link", "attach",
 )
 _DISCUSSION_PREFIXES = (
     "what is", "what are some", "how does", "how do", "why ",
@@ -34,6 +35,7 @@ class RoutedMessage:
     route: str
     message: str
     allowed_tools: tuple[str, ...] = ()
+    clarification: str = ""
 
 
 def route_message(value: str) -> RoutedMessage:
@@ -50,10 +52,19 @@ def route_message(value: str) -> RoutedMessage:
     if not text:
         return RoutedMessage(CHAT, "")
     if re.fullmatch(
-        r"(?:please\s+)?undo(?:\s+(?:that|it|the last change|that completion))?[.!]?",
+        r"(?:actually\s+)?(?:please\s+)?undo"
+        r"(?:\s+(?:that|it|the last change|that completion))?[.!]?",
         text,
     ):
         return RoutedMessage(UNDO, message)
+    if re.search(
+        r"\bcreate\s+(?:a\s+)?project\s+(?:called|named)\b.*\band\b.*"
+        r"\b(?:link|attach|add)\b.*\b(?:note|to it|under it)\b",
+        text,
+    ):
+        return RoutedMessage(
+            ACTION, message, ("create_project", "update_note")
+        )
     if re.search(
         r"\b(?:save|summarize|turn)\b.*\b(?:conversation|chat|what we decided)\b",
         text,
@@ -63,6 +74,13 @@ def route_message(value: str) -> RoutedMessage:
     ) or re.search(
         r"\b(?:save|add|turn)\b.*\b(?:this|that|those|ideas?|routine|summary)\b"
         r".*\b(?:project\s+)?notes?\b",
+        text,
+    ) or re.search(
+        r"\bsave\s+(?:this|that)\b.*\b(?:to|under)\s+(?:my\s+)?"
+        r"[a-z0-9][\w -]*\s+project\b",
+        text,
+    ) or re.search(
+        r"\bsave\s+that\s+(?:thing|stuff)\b.*\b(?:to|under)\b",
         text,
     ):
         return RoutedMessage(ACTION, message, ("create_conversation_note",))
@@ -103,6 +121,73 @@ def route_message(value: str) -> RoutedMessage:
         )
     if re.search(r"\bmark\b.+\b(?:done|complete)\b", text):
         return RoutedMessage(ACTION, message, ("complete_habit",))
+    if re.fullmatch(
+        r"(?:please\s+)?make\s+(?:it|that)\s+(?:non[- ]negotiable|"
+        r"(?:only\s+)?weekdays)(?:\s+actually)?[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("update_habit",))
+    if re.fullmatch(
+        r"(?:wait[, ]+\s*)?(?:please\s+)?make\s+(?:it|that)\s+"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("update_event",))
+    if re.fullmatch(
+        r"(?:please\s+)?rename\s+(?:it|that)\s+(?:to\s+)?.+",
+        text,
+    ):
+        return RoutedMessage(
+            ACTION,
+            message,
+            ("update_note", "update_habit", "update_project", "update_event"),
+        )
+    if re.fullmatch(
+        r"(?:please\s+)?(?:link|attach|add)\s+.+\s+"
+        r"(?:to|under)\s+(?:it|that|the project)[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("update_note",))
+    if re.search(
+        r"\bwhat should i focus on\b.*\b(?:today|calendar|habits?|projects?|notes?)\b",
+        text,
+    ):
+        return RoutedMessage(GROUNDED_CHAT, message)
+    if re.fullmatch(
+        r"(?:please\s+)?(?:add|make|create)\s+.+\s+"
+        r"(?:every\s*day|everyday|daily|weekdays?|every\s+"
+        r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"
+        r"(?:\s+.*)?[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("create_habit",))
+    shorthand_event = re.fullmatch(
+        r"(?:please\s+)?(?:put|schedule|add)\s+.+\s+"
+        r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+"
+        r"(?:at\s+)?"
+        r"\d{1,2}(?::\d{2})?[.!]?",
+        text,
+    )
+    if shorthand_event:
+        return RoutedMessage(
+            AMBIGUOUS,
+            message,
+            clarification="What time did you mean—AM or PM?",
+        )
+    if re.search(
+        r"\bdelete\b.*\b(?:calendar|event|appointment|dentist)\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("delete_event",))
+    if re.fullmatch(
+        r"(?:please\s+)?delete\s+(?:the\s+)?(?:old\s+one|it|that)[.!]?",
+        text,
+    ):
+        return RoutedMessage(
+            AMBIGUOUS,
+            message,
+            clarification="Which item do you want to delete?",
+        )
     if text.startswith(_DISCUSSION_PREFIXES):
         return RoutedMessage(CHAT, message)
 

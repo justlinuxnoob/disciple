@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -18,6 +19,7 @@ from disciple.dates import (
 )
 from disciple.db import CalendarEvent, Database, Habit, Note, Project
 from disciple.provider import LLMProvider
+from disciple.references import RecentReference
 from disciple.routing import ACTION, route_message
 from disciple.prompts import response_length_instruction
 from disciple.settings import configured_timezone_name, load_settings
@@ -160,6 +162,13 @@ ACTION_SCHEMAS: dict[str, dict[str, dict[str, str]]] = {
             "project_id": "integer|null",
         },
     },
+    "delete_event": {
+        "required": {},
+        "optional": {
+            "event_id": "integer",
+            "event_title": "string",
+        },
+    },
 }
 
 READ_ACTIONS = {
@@ -191,6 +200,7 @@ STABLE_ACTIONS = (
     "restore_project",
     "create_event",
     "update_event",
+    "delete_event",
 )
 
 
@@ -206,6 +216,10 @@ class ControlError(RuntimeError):
 
 class ActionValidationError(ControlError):
     """The requested action or arguments are invalid."""
+
+
+class EntityResolutionError(ActionValidationError):
+    """A valid action could not identify one safe local record."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +251,7 @@ class ControlResult:
     changed: bool = False
     proposal: PendingAction | None = None
     undo: UndoAction | None = None
+    references: tuple[RecentReference, ...] = ()
 
 
 def action_definitions_text(allowed_tools: tuple[str, ...] = ()) -> str:
@@ -453,6 +468,12 @@ def validate_action_arguments(tool: str, arguments: dict[str, Any]) -> None:
             )
         if not changes:
             raise ActionValidationError("update_event requires at least one change.")
+    if tool == "delete_event":
+        identifiers = {"event_id", "event_title"} & set(arguments)
+        if len(identifiers) != 1:
+            raise ActionValidationError(
+                "delete_event requires exactly one event name."
+            )
 
 
 class ControlActionService:
@@ -481,6 +502,8 @@ class ControlActionService:
                 prepared.proposal.arguments["body"],
             )
         ):
+            return prepared
+        if request.tool == "delete_event":
             return prepared
         return self.confirm(prepared.proposal)
 
@@ -647,6 +670,13 @@ class ControlActionService:
                 {"event_id": event.id},
                 undo=undo,
             )
+        if tool == "delete_event":
+            event = self.database.get_event(values["event_id"])
+            self.database.delete_event(event.id)
+            return self._changed(
+                f'Deleted “{event.title}”.',
+                {"deleted_event_id": event.id},
+            )
         raise ActionValidationError(f"{tool} cannot be confirmed.")
 
     def _execute_read(
@@ -743,7 +773,9 @@ class ControlActionService:
             )
         elif tool == "create_conversation_note":
             project_id = (
-                self._find_project(raw["project_name"]).id
+                self._find_project(
+                    raw["project_name"], offer_create=True
+                ).id
                 if "project_name" in raw
                 else None
             )
@@ -995,6 +1027,17 @@ class ControlActionService:
                 "project_id": project_id,
             }
             changes = self._event_changes(values)
+        elif tool == "delete_event":
+            existing = (
+                self._get_event(raw["event_id"])
+                if "event_id" in raw
+                else self._find_event(raw["event_title"], now=now)
+            )
+            values = {"event_id": existing.id}
+            changes = (
+                f'Permanently delete “{existing.title}”',
+                f"When: {self._event_success_time(existing)}",
+            )
         else:
             raise ActionValidationError(f"Unsupported write action: {tool}")
         pending = PendingAction(tool=tool, arguments=values, changes=changes)
@@ -1086,14 +1129,21 @@ class ControlActionService:
             raise ActionValidationError(str(exc)) from exc
 
     def _find_note(self, title: str) -> Note:
-        matches = [
-            note
-            for note in self.database.list_notes()
-            if note.title.casefold() == title.strip().casefold()
-        ]
-        if len(matches) != 1:
-            raise ActionValidationError(
-                f'Could not identify one note titled “{title.strip()}”.'
+        notes = self.database.list_notes()
+        matches = self._safe_name_matches(
+            title,
+            notes,
+            "title",
+            ignored=("note",),
+        )
+        if not matches:
+            raise EntityResolutionError(
+                f'I couldn’t find a note called “{title.strip()}”.'
+            )
+        if len(matches) > 1:
+            raise EntityResolutionError(
+                f'I found {len(matches)} notes called “{title.strip()}”. '
+                "Which one did you mean?"
             )
         return matches[0]
 
@@ -1112,44 +1162,106 @@ class ControlActionService:
     def _find_habit(
         self, name: str, *, archived: bool | None = False
     ) -> Habit:
-        matches = [
+        habits = [
             habit
             for habit in self.database.list_habits(include_archived=True)
-            if habit.name.casefold() == name.strip().casefold()
-            and (archived is None or habit.archived == archived)
+            if archived is None or habit.archived == archived
         ]
-        if len(matches) != 1:
-            raise ActionValidationError(
-                f'Could not identify one active habit named “{name.strip()}”.'
+        matches = self._safe_name_matches(
+            name,
+            habits,
+            "name",
+            ignored=("habit",),
+        )
+        state = "archived" if archived else "active"
+        if not matches:
+            raise EntityResolutionError(
+                f'I couldn’t find an {state} habit called “{name.strip()}”.'
+            )
+        if len(matches) > 1:
+            raise EntityResolutionError(
+                f'I found {len(matches)} {state} habits called “{name.strip()}”. '
+                "Which one did you mean?"
             )
         return matches[0]
 
     def _find_project(
-        self, name: str, *, archived: bool | None = False
+        self,
+        name: str,
+        *,
+        archived: bool | None = False,
+        offer_create: bool = False,
     ) -> Project:
-        matches = [
+        projects = [
             project
             for project in self.database.list_projects(include_archived=True)
-            if project.name.casefold() == name.strip().casefold()
-            and (archived is None or project.archived == archived)
+            if archived is None or project.archived == archived
         ]
-        if len(matches) != 1:
-            raise ActionValidationError(
-                f'Could not identify one project named “{name.strip()}”.'
+        matches = self._safe_name_matches(
+            name,
+            projects,
+            "name",
+            ignored=("project",),
+        )
+        if not matches:
+            suffix = " Create it?" if offer_create else ""
+            raise EntityResolutionError(
+                f'I couldn’t find a project called “{name.strip()}”.{suffix}'
+            )
+        if len(matches) > 1:
+            raise EntityResolutionError(
+                f'I found {len(matches)} projects called “{name.strip()}”. '
+                "Which one did you mean?"
             )
         return matches[0]
 
     def _find_event(self, title: str, *, now: datetime) -> CalendarEvent:
-        matches = [
-            event
-            for event in self.database.list_events(start=now)
-            if event.title.casefold() == title.strip().casefold()
-        ]
-        if len(matches) != 1:
-            raise ActionValidationError(
-                f'Could not identify one upcoming event named “{title.strip()}”.'
+        matches = self._safe_name_matches(
+            title,
+            self.database.list_events(start=now),
+            "title",
+            ignored=("event", "appointment"),
+        )
+        if not matches:
+            raise EntityResolutionError(
+                f'I couldn’t find an upcoming event called “{title.strip()}”.'
+            )
+        if len(matches) > 1:
+            raise EntityResolutionError(
+                f'I found {len(matches)} upcoming events called “{title.strip()}”. '
+                "Which one did you mean?"
             )
         return matches[0]
+
+    @staticmethod
+    def _safe_name_matches(
+        query: str,
+        records: list[Any],
+        field: str,
+        *,
+        ignored: tuple[str, ...],
+    ) -> list[Any]:
+        """Prefer exact names, then accept one unambiguous natural partial name."""
+
+        def key(value: str) -> str:
+            words = re.findall(r"[^\W_]+", value.casefold(), flags=re.UNICODE)
+            ignored_words = {"my", "the", *ignored}
+            return " ".join(word for word in words if word not in ignored_words)
+
+        wanted = key(query)
+        exact = [
+            record
+            for record in records
+            if key(str(getattr(record, field))) == wanted
+        ]
+        if exact or len(wanted) < 3:
+            return exact
+        return [
+            record
+            for record in records
+            if wanted in key(str(getattr(record, field)))
+            or key(str(getattr(record, field))) in wanted
+        ]
 
     @staticmethod
     def _changed_note_fields(
@@ -1292,7 +1404,8 @@ class ControlController:
             system += (
                 "\nFor a conversation note, return a short descriptive title "
                 "and concise plain-text sections named Summary, Decisions, and "
-                "Next steps when useful. Do not use Markdown or copy the transcript."
+                "Next steps when useful. Use any title or project the user named "
+                "exactly. Do not use Markdown or copy the transcript."
             )
         messages = [
             {"role": "system", "content": system},
@@ -1326,6 +1439,8 @@ class ControlController:
                 outcome = ControlActionService(self.database).handle(
                     request, now=current
                 )
+            except EntityResolutionError as exc:
+                raise ControlError(str(exc)) from exc
             except (ActionValidationError, ValueError, KeyError) as exc:
                 validation_error = (
                     exc
@@ -1348,8 +1463,8 @@ class ControlController:
                     )
                     continue
                 raise ControlError(
-                    "I couldn't safely understand that Disciple action. "
-                    "No changes were made.",
+                    "I couldn’t safely work out what to change. No changes "
+                    "were made. Try saying it another way.",
                     technical_details=raw,
                 ) from validation_error
             return ControlResult(
@@ -1358,10 +1473,13 @@ class ControlController:
                 changed=outcome.changed,
                 proposal=outcome.proposal,
                 undo=outcome.undo,
+                references=references_for_outcome(
+                    request.tool, outcome, self.database
+                ),
             )
         raise ControlError(
-            "I couldn't safely understand that Disciple action. "
-            "No changes were made.",
+            "I couldn’t safely work out what to change. No changes were "
+            "made. Try saying it another way.",
             technical_details=raw,
         )
 
@@ -1385,6 +1503,42 @@ def execute_direct_read(
         ActionRequest(tool, {}), now=current
     )
     return ControlResult(reply=outcome.message, rounds=0)
+
+
+def references_for_outcome(
+    tool: str,
+    outcome: ActionOutcome,
+    database: Database,
+) -> tuple[RecentReference, ...]:
+    """Describe the committed record for private short-follow-up resolution."""
+    if not outcome.changed or tool == "delete_event":
+        return ()
+    try:
+        data = json.loads(outcome.compact_result)
+    except json.JSONDecodeError:
+        return ()
+    choices = (
+        ("note", "note_id", database.get_note, "title"),
+        ("habit", "habit_id", database.get_habit, "name"),
+        ("project", "project_id", database.get_project, "name"),
+        ("event", "event_id", database.get_event, "title"),
+    )
+    for entity, key, getter, label_field in choices:
+        record_id = data.get(key)
+        if not isinstance(record_id, int):
+            continue
+        try:
+            record = getter(record_id)
+        except KeyError:
+            return ()
+        return (
+            RecentReference(
+                entity=entity,
+                record_id=record_id,
+                label=str(getattr(record, label_field)),
+            ),
+        )
+    return ()
 
 
 

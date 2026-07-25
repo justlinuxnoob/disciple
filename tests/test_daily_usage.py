@@ -423,7 +423,6 @@ def test_habit_completion_archive_restore_delete_and_undo() -> None:
         "delete_note",
         "delete_habit",
         "delete_project",
-        "delete_event",
     }.isdisjoint(ACTION_SCHEMAS)
     database.close()
 

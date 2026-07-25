@@ -141,8 +141,17 @@ safe query before being passed to `MATCH`.
   variables as compatibility fallbacks. Secrets are never persisted.
 - `control.py` owns the fixed action allowlist, flat argument validation,
   deterministic read execution, reversible write execution, and one
-  malformed-output repair attempt. It handles one action per user message and
+  malformed-output repair attempt. It accepts one model action per response and
   imports no Groq types.
+- `workflows.py` handles only a few explicit bounded local workflows and short
+  follow-ups. It resolves saved records before writing and groups related
+  inverses into one Undo action; it is not an agent loop.
+- `references.py` keeps a private, short-lived pointer to the latest committed
+  note, habit, project, or event inside the same chat session. This lets “it”
+  and “that” work after a clear action without sending internal IDs to the
+  model or user.
+- `daily_context.py` builds a compact read-only Today snapshot for grounded
+  planning answers without dumping the organizer database.
 - `action_policy.py` contains the deliberately narrow substantial-content
   replacement check. Ordinary edits do not ask for confirmation.
 - `undo.py` stores short-lived callable inverses captured from actual committed
@@ -217,17 +226,21 @@ Unambiguous no-argument reads such as listing habits or projects execute
 directly against local data and do not need a provider. Other reads execute
 immediately after validation. Clear reversible writes commit once and return a
 human-readable result plus an `UndoAction` whose inverse uses the committed
-record ID or exact pre-edit database snapshot. Substantial note replacement is
-the one action-path edit that pauses for review. Permanent deletion remains a
-manual confirmed operation and is not exposed to the model. Invalid prose, an
+record ID or exact pre-edit database snapshot. Substantial note replacement
+pauses for review. Calendar-event deletion may be requested in chat but always
+shows an explicit destructive confirmation first; permanent deletion of notes,
+habits, and projects remains in their manual interfaces. Invalid prose, an
 unrelated tool, cancellation, or provider failure makes no data change and
 produces one plain-language outcome; raw output and model reasoning are not
 shown.
 
-The provider receives only tools permitted by the local route. If a request
-contains several changes, Disciple performs at most one and the user can send
-the next request separately. This intentionally replaces the previous
-multi-round continuation loop.
+The provider receives only tools permitted by the local route. Most requests
+perform one application action. A small deterministic layer supports at most
+three tightly related local operations when their targets are explicit, such
+as creating a project and linking an existing note. Targets are validated
+before writing, repeated requests are detected, and one grouped Undo restores
+the exact prior state. Broader requests are split conversationally instead of
+starting a multi-round planning loop.
 
 Conversation-note requests receive a small slice of recent visible session
 history and one purpose-built action schema. The model must return a short

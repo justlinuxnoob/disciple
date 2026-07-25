@@ -49,12 +49,15 @@ class ConfirmationCard(Gtk.Box):
         changes: Iterable[str],
         on_confirm: Callable[[], None],
         on_cancel: Callable[[], None],
+        title: str = "Review this change",
+        confirm_label: str = "Confirm",
+        destructive: bool = False,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.add_css_class("confirmation-card")
-        title = Gtk.Label(label="Review this change", xalign=0)
-        title.add_css_class("item-title")
-        self.append(title)
+        heading = Gtk.Label(label=title, xalign=0)
+        heading.add_css_class("item-title")
+        self.append(heading)
         for change in changes:
             label = Gtk.Label(
                 label=f"• {change}",
@@ -81,8 +84,13 @@ class ConfirmationCard(Gtk.Box):
         self.cancel_button = Gtk.Button(label="Cancel")
         self.cancel_button.connect("clicked", lambda _button: on_cancel())
         actions.append(self.cancel_button)
-        self.confirm_button = Gtk.Button(label="Confirm")
-        self.confirm_button.add_css_class("suggested-action")
+        self.confirm_button = Gtk.Button(label=confirm_label)
+        self._pending_label = (
+            "Deleting…" if destructive else "Saving…"
+        )
+        self.confirm_button.add_css_class(
+            "destructive-action" if destructive else "suggested-action"
+        )
         self.confirm_button.connect("clicked", lambda _button: on_confirm())
         actions.append(self.confirm_button)
         self.append(actions)
@@ -93,7 +101,7 @@ class ConfirmationCard(Gtk.Box):
             return
         self.cancel_button.set_sensitive(False)
         self.confirm_button.set_sensitive(False)
-        self.confirm_button.set_label("Saving…")
+        self.confirm_button.set_label(self._pending_label)
 
     def resolve(self, message: str) -> None:
         if self._resolved:

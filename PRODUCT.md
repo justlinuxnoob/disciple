@@ -101,12 +101,15 @@ Conversation and action processing remain separate internally:
 Both paths use the same visible chat sessions, history, input, context
 retrieval, and result presentation.
 
-The AI layer is designed for small and future local models. It deliberately
-handles at most one application action per user message. The action request is
-limited to tools appropriate for the entity and verb detected locally, and one
-strict repair attempt is allowed for malformed or unrelated output. This
-smaller workflow avoids action loops, repeated writes, and model-authored
-success claims. Disciple never asks for or exposes hidden reasoning.
+The AI layer is designed for small and future local models. Model output still
+contains at most one application action. A few obvious compound requests, such
+as creating a project and linking one existing note, are handled as bounded
+local workflows after every target has been resolved. They never create a
+model-driven action loop. The action request is limited to tools appropriate
+for the entity and verb detected locally, and one strict repair attempt is
+allowed for malformed or unrelated output. This smaller workflow avoids
+repeated writes and model-authored success claims. Disciple never asks for or
+exposes hidden reasoning.
 
 The OpenAI-compatible provider boundary can be configured inside Disciple.
 Groq remains the default, while a custom compatible endpoint can support a
