@@ -54,7 +54,7 @@ flatpak run org.flatpak.Builder --user --force-clean \
     --install-deps-from=flathub --repo=repo builddir \
     io.github.disciple.Disciple.yml
 flatpak build-update-repo repo
-flatpak build-bundle repo ../../dist-release/disciple-1.0.0.flatpak \
+flatpak build-bundle repo ../../dist-release/disciple-1.1.0.flatpak \
     io.github.disciple.Disciple
 ```
 
@@ -87,9 +87,17 @@ See INSTALL.md for the exact tarball command.
 
 `packaging/deb/debian/` is a complete debhelper-13 configuration using
 direct file installation (same approach as the RPM). Build on a real
-Debian/Ubuntu machine with `dpkg-buildpackage -us -uc -b`. It has not
-been built on the Fedora release machine — verify on Debian before
-distributing.
+Debian/Ubuntu machine — or a container — with
+`dpkg-buildpackage -us -uc -b`. The released `.deb` was built and
+install-tested in a `debian:testing-slim` container:
+
+```bash
+podman run --rm -v "$PWD":/src:ro docker.io/library/debian:testing-slim bash -c '
+  apt-get update -qq &&
+  apt-get install -y --no-install-recommends \
+    debhelper dh-python python3-all fakeroot build-essential &&
+  cp -r /src /build && cd /build && dpkg-buildpackage -us -uc -b'
+```
 
 ## AppImage
 

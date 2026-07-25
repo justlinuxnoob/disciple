@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.0 — 2026-07-25
+
+A desktop-experience release: Disciple now behaves like a normal,
+polished Linux application.
+
+### Window and navigation
+- Rebuilt the window on `Adw.OverlaySplitView` with proper header bars,
+  so it drags, resizes from edges and corners, maximizes, restores,
+  closes, and goes fullscreen like any native app.
+- The main navigation sidebar is now collapsible from a header toggle,
+  with **F9** to toggle and **F11** for fullscreen. The preferred sidebar
+  state is remembered, and narrow windows collapse it automatically.
+- The Chat and Notes secondary sidebars have always-available toggles.
+- Fixed the broken Today sidebar icon; all navigation icons now use valid
+  installed symbolic icons and render in source, RPM, Flatpak, and DEB.
+
+### Chat and model picker
+- Replaced the oversized model dropdown with a compact popover picker: the
+  current model stays visible, the list scrolls with an optional filter,
+  and a "Manage models and provider" entry leads to Settings.
+- The picker hides models that cannot serve text chat (transcription,
+  audio, prompt-guard, safeguard, embedding, moderation), verified against
+  a real Groq discovery result. Manually entered custom models are kept.
+- Calmer chat layout: compact composer, comfortable message width,
+  natural scrolling, and no wasted fullscreen space.
+
+### Assistant
+- Rewrote the default conversation prompt for a calm, human voice: direct
+  answers in a few short sentences instead of impersonal essays.
+- Added **Settings → Assistant instructions**: edit conversation style,
+  organizer behavior, and a personal response preference, with per-section
+  and global "Restore defaults", empty-input validation, and an
+  unsaved-changes guard. Core safety rules remain fixed and non-editable.
+- Audited every model-facing prompt: removed duplication and verbosity,
+  split tone from fixed safety cores, and kept all deterministic local
+  handling (dates, recurrence, matching, confirmations, Undo).
+
+### Efficiency and safety
+- Bounded the conversation history sent to the model (message count,
+  per-message size, and total budget) so long chats stay cheap.
+- Added tests asserting prompt and context payloads stay within character
+  budgets.
+- Added first-run provider guidance explaining that AI is optional, how to
+  get a free Groq key, custom-endpoint support, and keyring storage.
+
+### Visual
+- Tighter, more consistent spacing and typography; balanced content
+  density; the warm terracotta accent carried through light and dark.
+
 ## 1.0.0 — 2026-07-25
 
 First stable release, concluding the pre-release audit.

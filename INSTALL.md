@@ -1,6 +1,6 @@
 # Installing Disciple
 
-Disciple 1.0.0 can be installed as a Flatpak (recommended on any
+Disciple 1.1.0 can be installed as a Flatpak (recommended on any
 distribution), a Fedora RPM, a Debian/Ubuntu package built from the
 included configuration, or straight from source.
 
@@ -22,7 +22,7 @@ flatpak install --user disciple-local io.github.disciple.Disciple
 Or install a prebuilt single-file bundle:
 
 ```bash
-flatpak install --user disciple-1.0.0.flatpak
+flatpak install --user disciple-1.1.0.flatpak
 ```
 
 Launch from the desktop application menu, or:
@@ -55,13 +55,13 @@ Build from the repository root:
 
 ```bash
 mkdir -p ~/rpmbuild/SOURCES
-tar czf ~/rpmbuild/SOURCES/disciple-1.0.0.tar.gz \
-    --transform 's,^,disciple-1.0.0/,' \
+tar czf ~/rpmbuild/SOURCES/disciple-1.1.0.tar.gz \
+    --transform 's,^,disciple-1.1.0/,' \
     --exclude .git --exclude build --exclude dist --exclude dist-release \
     --exclude .pytest_cache --exclude '*.egg-info' \
     src data packaging tests LICENSE README.md PRODUCT.md ARCHITECTURE.md pyproject.toml
 rpmbuild -bb packaging/rpm/disciple.spec
-sudo dnf install ~/rpmbuild/RPMS/noarch/disciple-1.0.0-1.*.noarch.rpm
+sudo dnf install ~/rpmbuild/RPMS/noarch/disciple-1.1.0-1.*.noarch.rpm
 ```
 
 Runtime dependencies (`python3-gobject`, `gtk4`, `libadwaita`,
@@ -75,19 +75,24 @@ sudo dnf remove disciple
 
 ## Debian / Ubuntu
 
-The repository ships a complete `debian/` configuration in
-`packaging/deb/`. On a Debian or Ubuntu machine:
+A prebuilt `disciple_1.1.0-1_all.deb` is provided. Install it directly:
 
 ```bash
-sudo apt install debhelper devscripts
-cp -r packaging/deb/debian .
-dpkg-buildpackage -us -uc -b
-sudo apt install ../disciple_1.0.0-1_all.deb
+sudo apt install ./disciple_1.1.0-1_all.deb
 ```
 
-The `.deb` was not built or tested on this Fedora release machine; the
-configuration is reproducible but should be verified on a real
-Debian/Ubuntu system.
+To build it yourself from the complete `debian/` configuration in
+`packaging/deb/`, on a Debian or Ubuntu machine:
+
+```bash
+sudo apt install debhelper dh-python python3-all fakeroot build-essential
+cp -r packaging/deb/debian .
+dpkg-buildpackage -us -uc -b
+sudo apt install ../disciple_1.1.0-1_all.deb
+```
+
+The provided `.deb` was built and install-tested in a Debian testing
+container.
 
 Uninstall (user data is kept):
 
@@ -108,7 +113,7 @@ GTK bindings:
 
 ```bash
 python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install --no-deps dist-release/disciple-1.0.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-deps dist-release/disciple-1.1.0-py3-none-any.whl
 .venv/bin/disciple
 ```
 
@@ -158,7 +163,5 @@ explicitly.
 - Calendar is internal only; no CalDAV or external synchronization.
 - Recurring calendar events are not yet exposed.
 - Backups are manual JSON exports; there is no automatic backup.
-- The AppStream metadata has no homepage URL yet, and a Flathub
-  submission would need pinned Python dependency sources
+- A Flathub submission would need pinned Python dependency sources
   (see PACKAGING.md).
-- The `.deb` configuration is untested on a real Debian system.
