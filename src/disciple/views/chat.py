@@ -250,18 +250,21 @@ class ChatPage(Gtk.Box):
 
         session_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         session_panel.add_css_class("chat-sessions")
-        session_panel.set_size_request(190, -1)
+        session_panel.set_size_request(200, -1)
         session_panel.set_hexpand(False)
-        session_panel.set_margin_start(16)
-        session_panel.set_margin_bottom(24)
         new_chat = Gtk.Button(label="New chat")
         new_chat.add_css_class("suggested-action")
+        new_chat.set_margin_start(12)
+        new_chat.set_margin_end(12)
+        new_chat.set_margin_top(12)
         new_chat.connect("clicked", self._new_chat)
         session_panel.append(new_chat)
         session_scroll = Gtk.ScrolledWindow(vexpand=True)
         session_scroll.set_policy(
             Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
         )
+        session_scroll.set_margin_start(8)
+        session_scroll.set_margin_end(8)
         self.session_list = Gtk.ListBox(
             selection_mode=Gtk.SelectionMode.SINGLE,
             activate_on_single_click=True,

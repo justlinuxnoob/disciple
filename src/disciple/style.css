@@ -25,6 +25,12 @@ headerbar {
   background: @disciple_sidebar;
 }
 
+popover scrolledwindow,
+popover list,
+.model-list {
+  background: transparent;
+}
+
 .model-list row {
   border-radius: 8px;
 }
@@ -214,7 +220,7 @@ headerbar {
 }
 
 .note-list {
-  background: @disciple_sidebar;
+  background: @disciple_bg;
   border-right: 1px solid @disciple_border;
 }
 
@@ -282,7 +288,6 @@ textview {
 .chat-sessions {
   background: @disciple_bg;
   border-right: 1px solid @disciple_border;
-  padding-right: 14px;
 }
 
 .composer-hint {

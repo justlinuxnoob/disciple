@@ -54,7 +54,7 @@ flatpak run org.flatpak.Builder --user --force-clean \
     --install-deps-from=flathub --repo=repo builddir \
     io.github.disciple.Disciple.yml
 flatpak build-update-repo repo
-flatpak build-bundle repo ../../dist-release/disciple-1.1.1.flatpak \
+flatpak build-bundle repo ../../dist-release/disciple-1.1.2.flatpak \
     io.github.disciple.Disciple
 ```
 

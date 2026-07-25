@@ -71,6 +71,12 @@ def css_palette(*, dark: bool) -> str:
             f"@define-color popover_fg_color {palette['text']};",
             f"@define-color headerbar_bg_color {palette['bg']};",
             f"@define-color headerbar_fg_color {palette['text']};",
+            # Split-view sidebar backdrops match our warm sidebar colour so
+            # no default grey shows through around inset panels.
+            f"@define-color sidebar_bg_color {palette['sidebar']};",
+            f"@define-color sidebar_fg_color {palette['text']};",
+            f"@define-color secondary_sidebar_bg_color {palette['sidebar']};",
+            f"@define-color secondary_sidebar_fg_color {palette['text']};",
         ]
     )
     return "\n".join(lines)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.2 — 2026-07-25
+
+### Fixed
+- The Chat session list and Notes list panels showed a lighter-grey
+  floating box: the panels had margins that exposed Libadwaita's default
+  sidebar backdrop, and used a lighter colour than the rest of the view.
+  Both secondary panels are now flush and use the same base background as
+  the content area, with only a thin divider.
+- The model picker popover showed a near-black box behind the list (the
+  inner scroll area used the very dark view colour); popover contents are
+  now transparent so the popover surface shows through.
+
 ## 1.1.1 — 2026-07-25
 
 ### Fixed

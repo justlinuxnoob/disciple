@@ -54,6 +54,15 @@
     <name>Disciple contributors</name>
   </developer>
   <releases>
+    <release version="1.1.2" date="2026-07-25">
+      <description>
+        <p>
+          Fixes a grey floating panel behind the Chat and Notes lists and a
+          dark box behind the model picker, so secondary panels match the
+          content background.
+        </p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-07-25">
       <description>
         <p>
