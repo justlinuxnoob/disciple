@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import date
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -125,9 +126,15 @@ _NON_CHAT_MODEL_MARKERS = (
     "rerank",
     "transcri",
 )
+# Provider retirement dates are only listed here once verified from the
+# provider's own documentation. Disciple never hides a model the provider
+# still lists; an entry here only adds an advisory tooltip.
+_MODEL_SHUTDOWNS: dict[str, date] = {}
 
 
-def chat_capable_models(models: list[str]) -> list[str]:
+def chat_capable_models(
+    models: list[str], *, on_date: date | None = None
+) -> list[str]:
     """Drop discovered models that cannot serve text chat requests."""
     return [
         model
@@ -136,6 +143,22 @@ def chat_capable_models(models: list[str]) -> list[str]:
             marker in model.lower() for marker in _NON_CHAT_MODEL_MARKERS
         )
     ]
+
+
+def model_deprecation_warning(
+    model: str, *, on_date: date | None = None
+) -> str:
+    """Return an advisory note for a model with a verified retirement date."""
+    shutdown = _MODEL_SHUTDOWNS.get(model.casefold())
+    if shutdown is None:
+        return ""
+    today = on_date or date.today()
+    if today >= shutdown:
+        return (
+            f"{model} was retired by the provider on "
+            f"{shutdown.isoformat()}. Choose another model."
+        )
+    return f"{model} is scheduled to retire on {shutdown.isoformat()}."
 
 
 def _clean_model_ids(values: object) -> list[str]:

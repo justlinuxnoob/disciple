@@ -18,7 +18,7 @@ from disciple.dates import (
     resolve_event_range,
 )
 from disciple.db import CalendarEvent, Database, Habit, Note, Project
-from disciple.provider import LLMProvider
+from disciple.provider import LLMProvider, ProviderError
 from disciple.references import RecentReference
 from disciple.routing import ACTION, route_message
 from disciple.prompts import control_system_prompt
@@ -28,6 +28,7 @@ from disciple.settings import (
     load_settings,
 )
 from disciple.undo import UndoAction
+from disciple.instrumentation import BehaviorMetric, record_behavior_metric
 
 
 # The control prompt is composed in prompts.control_system_prompt: a
@@ -35,6 +36,11 @@ from disciple.undo import UndoAction
 # section from Settings.
 
 ACTION_SCHEMAS: dict[str, dict[str, dict[str, str]]] = {
+    "no_action": {"required": {}, "optional": {}},
+    "request_clarification": {
+        "required": {"question": "string", "missing_field": "string"},
+        "optional": {"known_arguments": "string"},
+    },
     "get_today": {"required": {}, "optional": {}},
     "search_notes": {"required": {"query": "string"}, "optional": {}},
     "list_habits": {
@@ -204,6 +210,35 @@ STABLE_ACTIONS = (
     "delete_event",
 )
 
+_ACTION_DESCRIPTIONS = {
+    "no_action": "Use only when the request has no organizer intent.",
+    "request_clarification": (
+        "Ask one concise question for the single missing organizer field."
+    ),
+    "get_today": "Read today's due habits and internal calendar events.",
+    "search_notes": "Search Disciple's own notes.",
+    "list_habits": "List Disciple habits.",
+    "list_projects": "List Disciple projects.",
+    "list_events": "List Disciple internal calendar events.",
+    "create_note": "Create one Disciple note; never use for calendar requests.",
+    "create_conversation_note": "Save a concise conversation summary as a note.",
+    "update_note": "Update one resolved Disciple note.",
+    "save_context_note": "Save visible Assistant Context for future conversations.",
+    "create_habit": "Create one recurring Disciple habit.",
+    "update_habit": "Update one resolved Disciple habit.",
+    "complete_habit": "Mark one resolved habit complete today.",
+    "uncomplete_habit": "Mark one resolved habit incomplete today.",
+    "archive_habit": "Archive one resolved habit.",
+    "restore_habit": "Restore one resolved archived habit.",
+    "create_project": "Create one Disciple project.",
+    "update_project": "Update one resolved Disciple project.",
+    "archive_project": "Archive one resolved project.",
+    "restore_project": "Restore one resolved archived project.",
+    "create_event": "Create one event in Disciple's internal calendar.",
+    "update_event": "Update one resolved internal calendar event.",
+    "delete_event": "Permanently delete one resolved internal calendar event.",
+}
+
 
 class ControlError(RuntimeError):
     """A safe user-facing control protocol error."""
@@ -255,13 +290,25 @@ class ControlResult:
     references: tuple[RecentReference, ...] = ()
 
 
+def _exposed_action_names(allowed_tools: tuple[str, ...]) -> tuple[str, ...]:
+    """Expose only route-relevant actions, or every action without a route.
+
+    A route normally narrows this to one or two actions, which keeps requests
+    small. Without a route (for example an explicit ``/do`` override) the
+    domain is unknown, so the full validated set stays available instead of an
+    arbitrary read-only subset that could never satisfy a write request.
+    """
+    if not allowed_tools:
+        return (*STABLE_ACTIONS, "request_clarification", "no_action")
+    selected = tuple(name for name in STABLE_ACTIONS if name in allowed_tools)
+    return tuple(
+        dict.fromkeys((*selected, "request_clarification", "no_action"))
+    )[:6]
+
+
 def action_definitions_text(allowed_tools: tuple[str, ...] = ()) -> str:
     lines: list[str] = ["Available actions (one JSON object only):"]
-    names = (
-        tuple(name for name in STABLE_ACTIONS if name in allowed_tools)
-        if allowed_tools
-        else STABLE_ACTIONS
-    )
+    names = _exposed_action_names(allowed_tools)
     for name in names:
         schema = ACTION_SCHEMAS[name]
         fields = [
@@ -272,6 +319,61 @@ def action_definitions_text(allowed_tools: tuple[str, ...] = ()) -> str:
         )
         lines.append(f"- {name} {{{', '.join(fields)}}}")
     return "\n".join(lines)
+
+
+def action_tool_definitions(
+    allowed_tools: tuple[str, ...] = (),
+) -> list[dict[str, object]]:
+    """Return concise OpenAI-compatible local function definitions."""
+    return [
+        _action_tool_definition(name)
+        for name in _exposed_action_names(allowed_tools)
+    ]
+
+
+def _action_tool_definition(name: str) -> dict[str, object]:
+    schema = ACTION_SCHEMAS[name]
+    properties: dict[str, object] = {}
+    for field, type_name in {**schema["required"], **schema["optional"]}.items():
+        properties[field] = {
+            **_json_type_schema(type_name),
+            "description": (
+                f"Validated {field.replace('_', ' ')} for this local action."
+            ),
+        }
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": _ACTION_DESCRIPTIONS.get(
+                name, f"Run Disciple's local {name} action."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(schema["required"]),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _json_type_schema(type_name: str) -> dict[str, object]:
+    nullable = type_name.endswith("|null")
+    clean = type_name.removesuffix("|null")
+    if clean == "string":
+        value: dict[str, object] = {"type": "string"}
+    elif clean == "integer":
+        value = {"type": "integer"}
+    elif clean == "boolean":
+        value = {"type": "boolean"}
+    elif "|" in clean:
+        value = {"type": "string", "enum": clean.split("|")}
+    else:
+        value = {"type": "string"}
+    if nullable:
+        value["type"] = [value["type"], "null"]
+    return value
 
 
 def parse_action_output(text: str) -> ActionRequest | None:
@@ -1388,12 +1490,24 @@ class ControlController:
             current = current.replace(tzinfo=zone)
         else:
             current = current.astimezone(zone)
+        routed = route_message(user_message)
+        effective_tools = allowed_tools or (
+            routed.allowed_tools if routed.route == ACTION else ()
+        )
+        # The deterministic local workflow owns bounded multi-event schedules.
+        # If this controller is called directly for one, do not expose a note
+        # action or silently substitute another domain.
+        if effective_tools == ("schedule_work",):
+            raise ControlError(
+                "I need one scheduling preference before saving that calendar "
+                "plan. No changes were made."
+            )
         context = ContextBuilder(self.database).build(user_message)
         system = (
             f"{control_system_prompt(behavior=load_prompt_sections(self.database).organizer_behavior)}\n"
             f"Local date/time: {current.isoformat(timespec='minutes')}; "
             f"timezone: {getattr(zone, 'key', str(zone))}.\n"
-            f"{action_definitions_text(allowed_tools)}"
+            f"{action_definitions_text(effective_tools)}"
         )
         if context:
             system += (
@@ -1418,20 +1532,99 @@ class ControlController:
                     {"role": role, "content": content[:1_200]}
                 )
         messages.append({"role": "user", "content": user_message})
-        expects_action = (
-            require_action or route_message(user_message).route == ACTION
+        expects_action = require_action or routed.route == ACTION
+        tool_definitions = action_tool_definitions(effective_tools)
+        prompt_characters = sum(
+            len(item["content"]) for item in messages
         )
         raw = ""
         validation_error: ActionValidationError | None = None
+        request_count = 0
         for attempt in range(2):
-            raw = self.provider.control(messages).strip()
+            request_count += 1
+            try:
+                native = getattr(self.provider, "control_action", None)
+                supports_native = bool(
+                    getattr(self.provider, "supports_native_tools", False)
+                )
+                if callable(native) and supports_native:
+                    raw = native(
+                        messages, tool_definitions
+                    ).strip()
+                else:
+                    raw = self.provider.control(messages).strip()
+            except ProviderError as exc:
+                record_behavior_metric(
+                    BehaviorMetric(
+                        "action",
+                        "",
+                        len(tool_definitions),
+                        prompt_characters,
+                        0,
+                        request_count,
+                        exc.kind,
+                    )
+                )
+                raise
             try:
                 request = parse_action_output(raw)
                 if request is None:
                     raise ActionValidationError(
                         "The provider did not return an action object."
                     )
-                if allowed_tools and request.tool not in allowed_tools:
+                if request.tool == "no_action":
+                    if expects_action:
+                        raise ActionValidationError(
+                            "The request contains organizer intent; no_action "
+                            "is not valid."
+                        )
+                    record_behavior_metric(
+                        BehaviorMetric(
+                            "action",
+                            "no_action",
+                            len(tool_definitions),
+                            prompt_characters,
+                            len(raw),
+                            request_count,
+                            "success",
+                        )
+                    )
+                    return ControlResult(reply="", rounds=request_count)
+                if request.tool == "request_clarification":
+                    question = request.arguments["question"].strip()
+                    if not question:
+                        raise ActionValidationError(
+                            "A clarification question cannot be empty."
+                        )
+                    record_behavior_metric(
+                        BehaviorMetric(
+                            "clarification",
+                            "request_clarification",
+                            len(tool_definitions),
+                            prompt_characters,
+                            len(raw),
+                            request_count,
+                            "success",
+                        )
+                    )
+                    return ControlResult(
+                        reply=question[:240],
+                        rounds=request_count,
+                    )
+                equivalent_context_action = (
+                    request.tool == "create_context_note"
+                    and effective_tools == ("save_context_note",)
+                )
+                equivalent_note_action = (
+                    request.tool == "create_note"
+                    and effective_tools == ("create_conversation_note",)
+                )
+                if (
+                    effective_tools
+                    and request.tool not in effective_tools
+                    and not equivalent_context_action
+                    and not equivalent_note_action
+                ):
                     raise ActionValidationError(
                         f"The requested action does not match the user's request "
                         f"(received {request.tool})."
@@ -1462,11 +1655,33 @@ class ControlController:
                         ]
                     )
                     continue
+                record_behavior_metric(
+                    BehaviorMetric(
+                        "action",
+                        "",
+                        len(tool_definitions),
+                        prompt_characters,
+                        len(raw),
+                        request_count,
+                        "validation_failure",
+                    )
+                )
                 raise ControlError(
                     "I couldn’t safely work out what to change. No changes "
                     "were made. Try saying it another way.",
                     technical_details=raw,
                 ) from validation_error
+            record_behavior_metric(
+                BehaviorMetric(
+                    "action",
+                    request.tool,
+                    len(tool_definitions),
+                    prompt_characters,
+                    len(raw),
+                    request_count,
+                    "success",
+                )
+            )
             return ControlResult(
                 reply=outcome.message,
                 rounds=1,
@@ -1477,6 +1692,17 @@ class ControlController:
                     request.tool, outcome, self.database
                 ),
             )
+        record_behavior_metric(
+            BehaviorMetric(
+                "action",
+                "",
+                len(tool_definitions),
+                prompt_characters,
+                len(raw),
+                request_count,
+                "malformed_output",
+            )
+        )
         raise ControlError(
             "I couldn’t safely work out what to change. No changes were "
             "made. Try saying it another way.",

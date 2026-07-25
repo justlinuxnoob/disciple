@@ -17,7 +17,7 @@ from disciple import __version__
 
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "openai/gpt-oss-20b"
 
 
 class ProviderError(RuntimeError):
@@ -199,6 +199,31 @@ class OpenAICompatibleProvider:
     def control(self, messages: list[dict[str, str]]) -> str:
         return self._complete(messages)
 
+    @property
+    def supports_native_tools(self) -> bool:
+        """Known-safe native local tool support for Groq-hosted models."""
+        config = self.config or ProviderConfig.from_environment()
+        model = config.model.casefold()
+        return (
+            config.provider_type == "groq"
+            and model not in {"groq/compound", "groq/compound-mini"}
+        )
+
+    def control_action(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, object]],
+    ) -> str:
+        """Return one native tool call normalized to Control JSON."""
+        if not self.supports_native_tools:
+            return self.control(messages)
+        return self._complete(
+            messages,
+            tools=tools,
+            tool_choice="required",
+            temperature=0,
+        )
+
     def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -329,8 +354,17 @@ class OpenAICompatibleProvider:
         messages: list[dict[str, str]],
         *,
         max_tokens: int | None = None,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: str | None = None,
+        temperature: int | float | None = None,
     ) -> str:
-        request = self._build_request(messages, max_tokens=max_tokens)
+        request = self._build_request(
+            messages,
+            max_tokens=max_tokens,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=temperature,
+        )
         try:
             with urllib.request.urlopen(
                 request, timeout=self.timeout_seconds
@@ -357,11 +391,44 @@ class OpenAICompatibleProvider:
                 kind="response",
             ) from exc
         try:
-            content = payload["choices"][0]["message"]["content"]
+            message = payload["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ProviderError(
                 "The model provider returned no chat message.", kind="response"
             ) from exc
+        if tools is not None:
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+                raise ProviderError(
+                    "The action model did not return exactly one tool call.",
+                    kind="response",
+                )
+            try:
+                function = tool_calls[0]["function"]
+                name = function["name"]
+                arguments = function["arguments"]
+                if isinstance(arguments, str):
+                    arguments = json.loads(arguments)
+            except (
+                KeyError,
+                TypeError,
+                json.JSONDecodeError,
+            ) as exc:
+                raise ProviderError(
+                    "The action model returned malformed tool arguments.",
+                    kind="response",
+                ) from exc
+            if not isinstance(name, str) or not isinstance(arguments, dict):
+                raise ProviderError(
+                    "The action model returned malformed tool arguments.",
+                    kind="response",
+                )
+            return json.dumps(
+                {"tool": name, "arguments": arguments},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             raise ProviderError(
                 "The model provider returned an empty message.", kind="response"
@@ -374,6 +441,9 @@ class OpenAICompatibleProvider:
         *,
         stream: bool = False,
         max_tokens: int | None = None,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: str | None = None,
+        temperature: int | float | None = None,
     ) -> urllib.request.Request:
         config = self.config or ProviderConfig.from_environment()
         self._validate_config(config)
@@ -388,6 +458,12 @@ class OpenAICompatibleProvider:
             payload["stream"] = True
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if tools is not None:
+            payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+        if temperature is not None:
+            payload["temperature"] = temperature
         body = json.dumps(payload).encode("utf-8")
         headers = self._headers(config)
         headers.update({

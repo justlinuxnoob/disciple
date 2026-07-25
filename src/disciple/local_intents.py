@@ -1,0 +1,991 @@
+"""Deterministic organizer intents and short pending continuations.
+
+This module handles high-confidence local requests before ordinary chat or a
+model-based action parser. It deliberately covers a small organizer grammar;
+uncertain requests continue through the validated action controller.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import Final
+
+from disciple.control import (
+    ActionOutcome,
+    ActionRequest,
+    ControlActionService,
+    ControlResult,
+    PendingAction,
+    references_for_outcome,
+)
+from disciple.db import CalendarEventDraft, Database, Project
+from disciple.pending import (
+    PendingState,
+    clear_pending,
+    load_pending,
+    new_pending,
+    save_pending,
+)
+from disciple.references import RecentReference, load_reference_snapshot
+from disciple.undo import UndoAction
+
+
+_CANCEL_RE = re.compile(
+    r"^(?:actually\s+)?(?:cancel|never mind|nevermind|no|nope|don't|do not)"
+    r"(?:\s+(?:it|that))?[.!]?$",
+    re.IGNORECASE,
+)
+_YES_RE = re.compile(
+    r"^(?:yes|yep|yeah|sure|ok(?:ay)?|do it|go ahead|please do|confirm|"
+    r"put it in my calendar)[.!]?$",
+    re.IGNORECASE,
+)
+_DELEGATE_RE = re.compile(
+    r"\b(?:just choose|choose for me|i trust you|use your judgment|"
+    r"you decide|do it|go ahead|put it in my calendar|"
+    r"i need it in my calendar)\b",
+    re.IGNORECASE,
+)
+_UNRELATED: Final = object()
+
+
+@dataclass(frozen=True, slots=True)
+class RetryAction:
+    message: str
+    allowed_tools: tuple[str, ...]
+
+
+def handle_local_intent(
+    database: Database,
+    session_id: int,
+    message: str,
+    *,
+    now: datetime,
+    references: tuple[RecentReference, ...] = (),
+) -> ControlResult | RetryAction | None:
+    """Resolve pending state or a conservative high-confidence local request."""
+    pending = load_pending(database, session_id, now=now)
+    if pending is not None:
+        resumed = _resume_pending(database, pending, message, now=now)
+        if resumed is not _UNRELATED:
+            return resumed
+        clear_pending(database, session_id, reason="unrelated_topic")
+
+    if _is_you_didnt(message):
+        verified = _verify_recent_change(
+            database, load_reference_snapshot(database, session_id)
+        )
+        if verified is not None:
+            return verified
+
+    memory = _explicit_memory_body(message)
+    if memory is not None:
+        return _remember(database, memory, now=now)
+
+    project_values = _project_request(message)
+    if project_values is not None:
+        return _create_project(database, **project_values, now=now)
+
+    schedule = _schedule_request(
+        database, message, references=references, now=now
+    )
+    if schedule is not None:
+        if "project_id" not in schedule:
+            candidate_ids = tuple(
+                int(value) for value in schedule.pop("candidate_ids", [])
+            )
+            if not candidate_ids:
+                return ControlResult(
+                    reply="Which existing Disciple project should I schedule?",
+                    rounds=0,
+                )
+            state = new_pending(
+                "ambiguous_record_selection",
+                {
+                    "candidate_ids": candidate_ids,
+                    "continuation": "schedule_distribution",
+                    "schedule": schedule,
+                },
+                missing_field="project_id",
+                requested_decision="record_selection",
+                session_id=session_id,
+                now=now,
+                referenced_record_ids={"project": candidate_ids},
+            )
+            save_pending(database, state)
+            labels = [
+                database.get_project(project_id).name
+                for project_id in candidate_ids
+            ]
+            return ControlResult(
+                reply=(
+                    "Which project did you mean—"
+                    + ", ".join(
+                        f"{index + 1}) {label}"
+                        for index, label in enumerate(labels)
+                    )
+                    + "?"
+                ),
+                rounds=0,
+            )
+        state = new_pending(
+            "schedule_distribution",
+            schedule,
+            missing_field="distribution",
+            requested_decision="weekdays_or_weekend",
+            session_id=session_id,
+            now=now,
+            referenced_record_ids={
+                "project": (int(schedule["project_id"]),)
+            },
+        )
+        save_pending(database, state)
+        hours = _format_hours(int(schedule["total_minutes"]))
+        return ControlResult(
+            reply=(
+                f"How should I spread the {hours} hours—weekdays, "
+                "or include the weekend?"
+            ),
+            rounds=0,
+        )
+
+    event = _simple_event_request(message, now=now)
+    if event is not None:
+        if event["period"] is None:
+            state = new_pending(
+                "am_pm_clarification",
+                event,
+                missing_field="period",
+                requested_decision="am_or_pm",
+                session_id=session_id,
+                now=now,
+            )
+            save_pending(database, state)
+            return ControlResult(
+                reply="What time did you mean—AM or PM?", rounds=0
+            )
+        return _create_simple_event(database, event, now=now)
+    missing_time = _missing_time_event_request(message)
+    if missing_time is not None:
+        state = new_pending(
+            "missing_event_time",
+            missing_time,
+            missing_field="time",
+            requested_decision="event_time",
+            session_id=session_id,
+            now=now,
+        )
+        save_pending(database, state)
+        return ControlResult(reply="What time should I use?", rounds=0)
+    return None
+
+
+def remember_candidate_from_chat(
+    database: Database,
+    session_id: int,
+    user_message: str,
+    assistant_message: str,
+    *,
+    now: datetime,
+) -> PendingState | None:
+    """Persist a candidate only when the assistant explicitly asked to save it."""
+    if not re.search(
+        r"\bshould i remember that for future conversations\??",
+        assistant_message,
+        flags=re.IGNORECASE,
+    ):
+        return None
+    body = _lasting_preference_body(user_message)
+    if body is None:
+        return None
+    state = new_pending(
+        "remember_preference",
+        _memory_action_arguments(body),
+        missing_field="confirmation",
+        requested_decision="yes_or_no",
+        session_id=session_id,
+        now=now,
+    )
+    return save_pending(database, state)
+
+
+def project_candidate_from_chat(
+    database: Database,
+    session_id: int,
+    user_message: str,
+    assistant_message: str,
+    *,
+    now: datetime,
+) -> PendingState | None:
+    """Persist a clear project proposal if conversation asked for confirmation."""
+    if not re.search(
+        r"\b(?:should i|do you want me to)\s+create\b.*\bproject\b",
+        assistant_message,
+        flags=re.IGNORECASE,
+    ):
+        return None
+    values = _project_request(user_message)
+    if values is None:
+        return None
+    state = new_pending(
+        "create_project",
+        values,
+        missing_field="confirmation",
+        requested_decision="yes_or_no",
+        session_id=session_id,
+        now=now,
+    )
+    return save_pending(database, state)
+
+
+def save_action_confirmation(
+    database: Database,
+    session_id: int,
+    pending: PendingAction,
+    *,
+    now: datetime,
+    destructive: bool = False,
+) -> PendingState:
+    """Persist a prepared, validated action for zero-model yes/no handling."""
+    state = new_pending(
+        "destructive_confirmation" if destructive else "yes_no_confirmation",
+        {
+            "tool": pending.tool,
+            "arguments": pending.arguments,
+            "changes": pending.changes,
+        },
+        missing_field="confirmation",
+        requested_decision="yes_or_no",
+        session_id=session_id,
+        now=now,
+        referenced_record_ids=_record_ids_from_arguments(pending.arguments),
+    )
+    return save_pending(database, state)
+
+
+def save_rate_limited_intent(
+    database: Database,
+    session_id: int,
+    message: str,
+    allowed_tools: tuple[str, ...],
+    *,
+    now: datetime,
+) -> PendingState:
+    """Preserve a paid request after 429 without automatically retrying it."""
+    state = new_pending(
+        "retry_action",
+        {"message": message, "allowed_tools": allowed_tools},
+        missing_field="retry_confirmation",
+        requested_decision="retry_or_cancel",
+        session_id=session_id,
+        now=now,
+    )
+    return save_pending(database, state)
+
+
+def _resume_pending(
+    database: Database,
+    pending: PendingState,
+    message: str,
+    *,
+    now: datetime,
+) -> ControlResult | object:
+    text = " ".join(message.strip().split())
+    if _CANCEL_RE.fullmatch(text):
+        clear_pending(database, pending.session_id, reason="cancelled")
+        return ControlResult(reply="Cancelled. No change was made.", rounds=0)
+
+    if pending.intent_type == "schedule_distribution":
+        distribution = _schedule_distribution(text)
+        if distribution is None:
+            if _looks_like_unrelated_topic(text):
+                return _UNRELATED
+            return ControlResult(
+                reply=(
+                    "Should I use weekdays, include the weekend, "
+                    "or choose a calm default for you?"
+                ),
+                rounds=0,
+            )
+        result = _execute_schedule(
+            database, pending.arguments, distribution=distribution
+        )
+        clear_pending(
+            database,
+            pending.session_id,
+            reason="completed" if result.changed else "already_completed",
+        )
+        return result
+
+    if pending.intent_type == "retry_action":
+        if not (
+            _YES_RE.fullmatch(text)
+            or _DELEGATE_RE.search(text)
+            or re.fullmatch(r"retry(?:\s+it)?[.!]?", text, flags=re.IGNORECASE)
+        ):
+            if _looks_like_unrelated_topic(text):
+                return _UNRELATED
+            return ControlResult(
+                reply="Say “retry” when you want me to try that action again.",
+                rounds=0,
+            )
+        clear_pending(database, pending.session_id, reason="retry_requested")
+        return RetryAction(
+            message=str(pending.arguments["message"]),
+            allowed_tools=tuple(pending.arguments["allowed_tools"]),
+        )
+
+    if pending.intent_type in {
+        "remember_preference",
+        "create_project",
+        "yes_no_confirmation",
+        "destructive_confirmation",
+    }:
+        if not _YES_RE.fullmatch(text) and not _DELEGATE_RE.search(text):
+            if _looks_like_unrelated_topic(text):
+                return _UNRELATED
+            return ControlResult(reply="Please answer yes or no.", rounds=0)
+        if pending.intent_type == "remember_preference":
+            outcome = ControlActionService(database).handle(
+                ActionRequest("save_context_note", pending.arguments),
+                now=now,
+            )
+            result = _result_from_outcome(
+                database, "save_context_note", outcome, rounds=0
+            )
+            result = ControlResult(
+                reply=_remembered_message(pending.arguments["body"]),
+                rounds=0,
+                changed=result.changed,
+                undo=result.undo,
+                references=result.references,
+            )
+        elif pending.intent_type == "create_project":
+            outcome = ControlActionService(database).handle(
+                ActionRequest("create_project", pending.arguments), now=now
+            )
+            result = _result_from_outcome(
+                database, "create_project", outcome, rounds=0
+            )
+        else:
+            action = PendingAction(
+                tool=str(pending.arguments["tool"]),
+                arguments=dict(pending.arguments["arguments"]),
+                changes=tuple(pending.arguments["changes"]),
+            )
+            outcome = ControlActionService(database).confirm(action)
+            result = _result_from_outcome(
+                database, action.tool, outcome, rounds=0
+            )
+        clear_pending(database, pending.session_id, reason="completed")
+        return result
+
+    if pending.intent_type == "am_pm_clarification":
+        period_match = re.search(r"\b(am|pm)\b", text, flags=re.IGNORECASE)
+        if period_match is None:
+            return ControlResult(reply="Did you mean AM or PM?", rounds=0)
+        values = dict(pending.arguments)
+        values["period"] = period_match.group(1).upper()
+        result = _create_simple_event(database, values, now=now)
+        clear_pending(database, pending.session_id, reason="completed")
+        return result
+
+    if pending.intent_type == "missing_event_time":
+        clock = _clock_answer(text)
+        if clock is None:
+            if _looks_like_unrelated_topic(text):
+                return _UNRELATED
+            return ControlResult(reply="What time should I use?", rounds=0)
+        values = dict(pending.arguments)
+        values.update(clock)
+        if values["period"] is None:
+            next_state = new_pending(
+                "am_pm_clarification",
+                values,
+                missing_field="period",
+                requested_decision="am_or_pm",
+                session_id=pending.session_id,
+                now=now,
+                referenced_record_ids=pending.referenced_record_ids,
+            )
+            save_pending(database, next_state)
+            return ControlResult(reply="Did you mean AM or PM?", rounds=0)
+        result = _create_simple_event(database, values, now=now)
+        clear_pending(database, pending.session_id, reason="completed")
+        return result
+
+    # Record selection is intentionally resolved only from an explicit ordinal.
+    if pending.intent_type == "ambiguous_record_selection":
+        ordinal = _ordinal_answer(text)
+        candidates = list(pending.arguments.get("candidate_ids", []))
+        if ordinal is None:
+            folded = text.casefold().strip(" .!?")
+            labels = [
+                database.get_project(int(candidate_id)).name
+                for candidate_id in candidates
+            ]
+            matches = [
+                index
+                for index, label in enumerate(labels)
+                if label.casefold() == folded
+                or re.search(
+                    rf"(?<!\w){re.escape(label)}(?!\w)",
+                    text,
+                    flags=re.IGNORECASE,
+                )
+            ]
+            ordinal = matches[0] if len(matches) == 1 else None
+        if ordinal is None or ordinal >= len(candidates):
+            return ControlResult(
+                reply="Which one did you mean? You can say “the first one”.",
+                rounds=0,
+            )
+        if pending.arguments.get("continuation") == "schedule_distribution":
+            project = database.get_project(int(candidates[ordinal]))
+            schedule = dict(pending.arguments["schedule"])
+            schedule["project_id"] = project.id
+            schedule["project_name"] = project.name
+            schedule["event_title"] = f"{project.name} work"
+            schedule["description"] = (
+                f"Planned work for project {project.name}."
+            )
+            next_state = new_pending(
+                "schedule_distribution",
+                schedule,
+                missing_field="distribution",
+                requested_decision="weekdays_or_weekend",
+                session_id=pending.session_id,
+                now=now,
+                referenced_record_ids={"project": (project.id,)},
+            )
+            save_pending(database, next_state)
+            hours = _format_hours(int(schedule["total_minutes"]))
+            return ControlResult(
+                reply=(
+                    f"How should I spread the {hours} hours—weekdays, "
+                    "or include the weekend?"
+                ),
+                rounds=0,
+            )
+        values = dict(pending.arguments)
+        values["selected_id"] = candidates[ordinal]
+        clear_pending(database, pending.session_id, reason="selected")
+        return ControlResult(
+            reply="Got it. Please repeat the change for that item.",
+            rounds=0,
+        )
+    return _UNRELATED
+
+
+def _remember(database: Database, body: str, *, now: datetime) -> ControlResult:
+    normalized = _normalize_sentence(body)
+    for note in database.list_notes(context_only=True):
+        if note.body.casefold().rstrip(".") == normalized.casefold().rstrip("."):
+            return ControlResult(
+                reply=_remembered_message(normalized, already=True), rounds=0
+            )
+    arguments = _memory_action_arguments(normalized)
+    outcome = ControlActionService(database).handle(
+        ActionRequest("save_context_note", arguments), now=now
+    )
+    result = _result_from_outcome(
+        database, "save_context_note", outcome, rounds=0
+    )
+    return ControlResult(
+        reply=_remembered_message(normalized),
+        rounds=0,
+        changed=result.changed,
+        undo=result.undo,
+        references=result.references,
+    )
+
+
+def _create_project(
+    database: Database,
+    *,
+    name: str,
+    description: str,
+    now: datetime,
+) -> ControlResult:
+    existing = next(
+        (
+            project
+            for project in database.list_projects(include_archived=True)
+            if project.name.casefold() == name.casefold()
+        ),
+        None,
+    )
+    if existing is not None:
+        return ControlResult(
+            reply=f'Project “{existing.name}” already exists.',
+            rounds=0,
+            references=(
+                RecentReference("project", existing.id, existing.name),
+            ),
+        )
+    outcome = ControlActionService(database).handle(
+        ActionRequest(
+            "create_project",
+            {"name": name, "description": description},
+        ),
+        now=now,
+    )
+    return _result_from_outcome(database, "create_project", outcome, rounds=0)
+
+
+def _execute_schedule(
+    database: Database,
+    arguments: dict[str, object],
+    *,
+    distribution: str,
+) -> ControlResult:
+    start_date = date.fromisoformat(str(arguments["week_start"]))
+    end_date = date.fromisoformat(str(arguments["week_end"]))
+    if distribution == "weekdays":
+        days = [
+            start_date + timedelta(days=offset)
+            for offset in range((end_date - start_date).days + 1)
+            if (start_date + timedelta(days=offset)).weekday() < 5
+        ]
+        distribution_label = "Monday through Friday"
+    else:
+        days = [
+            start_date + timedelta(days=offset)
+            for offset in range((end_date - start_date).days + 1)
+        ]
+        distribution_label = "across the week"
+    if not days or len(days) > 14:
+        raise ValueError("The requested schedule is outside the batch limit.")
+
+    total_minutes = int(arguments["total_minutes"])
+    base, remainder = divmod(total_minutes, len(days))
+    zone = datetime.fromisoformat(str(arguments["created_in_zone"])).tzinfo
+    if zone is None:
+        raise ValueError("The pending schedule lost its timezone.")
+    drafts: list[CalendarEventDraft] = []
+    for index, day in enumerate(days):
+        duration = base + (1 if index < remainder else 0)
+        start = datetime.combine(day, time(hour=9), zone)
+        drafts.append(
+            CalendarEventDraft(
+                title=str(arguments["event_title"]),
+                description=str(arguments.get("description", "")),
+                start_datetime=start,
+                end_datetime=start + timedelta(minutes=duration),
+                project_id=int(arguments["project_id"]),
+            )
+        )
+
+    batch = database.create_event_batch(drafts)
+    project_name = str(arguments["project_name"])
+    hours = _format_hours(total_minutes)
+    if not batch.changed:
+        return ControlResult(
+            reply=(
+                f"{hours} hours for {project_name} next week are already "
+                f"scheduled, {distribution_label}."
+            ),
+            rounds=0,
+            references=tuple(
+                RecentReference("event", event.id, event.title)
+                for event in batch.events
+            ),
+        )
+    event_ids = batch.created_ids
+    undo = UndoAction(
+        f"scheduling {hours} hours for {project_name}",
+        lambda current, event_ids=event_ids: current.delete_events(event_ids),
+    )
+    return ControlResult(
+        reply=(
+            f"Scheduled {hours} hours for {project_name} next week, "
+            f"{distribution_label}."
+        ),
+        rounds=0,
+        changed=True,
+        undo=undo,
+        references=tuple(
+            RecentReference("event", event.id, event.title)
+            for event in batch.events
+        ),
+    )
+
+
+def _schedule_request(
+    database: Database,
+    message: str,
+    *,
+    references: tuple[RecentReference, ...],
+    now: datetime,
+) -> dict[str, object] | None:
+    text = " ".join(message.strip().split())
+    if "next week" not in text.casefold():
+        return None
+    hours_match = re.search(
+        r"\b(\d{1,3}(?:\.\d+)?)\s*hours?\b", text, flags=re.IGNORECASE
+    )
+    if hours_match is None or not re.search(
+        r"\b(?:schedule|calendar|work|plan)\b", text, flags=re.IGNORECASE
+    ):
+        return None
+    minutes = round(float(hours_match.group(1)) * 60)
+    if minutes <= 0:
+        return None
+    today = now.date()
+    days_until_monday = (7 - today.weekday()) % 7
+    if days_until_monday == 0:
+        days_until_monday = 7
+    week_start = today + timedelta(days=days_until_monday)
+    result: dict[str, object] = {
+        "week_start": week_start.isoformat(),
+        "week_end": (week_start + timedelta(days=6)).isoformat(),
+        "total_minutes": minutes,
+        "constraints": [],
+        "created_in_zone": now.isoformat(),
+    }
+    project = _project_for_schedule(database, text, references)
+    if project is None:
+        result["candidate_ids"] = [
+            candidate.id for candidate in database.list_projects()
+        ]
+        return result
+    result.update(
+        {
+            "project_id": project.id,
+            "project_name": project.name,
+            "event_title": f"{project.name} work",
+            "description": f"Planned work for project {project.name}.",
+        }
+    )
+    return result
+
+
+def _project_for_schedule(
+    database: Database,
+    text: str,
+    references: tuple[RecentReference, ...],
+) -> Project | None:
+    projects = database.list_projects()
+    mentioned = [
+        project
+        for project in projects
+        if re.search(
+            rf"(?<!\w){re.escape(project.name)}(?!\w)",
+            text,
+            flags=re.IGNORECASE,
+        )
+    ]
+    if len(mentioned) == 1:
+        return mentioned[0]
+    recent_id = next(
+        (
+            reference.record_id
+            for reference in references
+            if reference.entity == "project"
+        ),
+        None,
+    )
+    if recent_id is not None and re.search(
+        r"\b(?:this|the)\s+project\b", text, flags=re.IGNORECASE
+    ):
+        try:
+            return database.get_project(recent_id)
+        except KeyError:
+            pass
+    if len(projects) == 1:
+        return projects[0]
+    return None
+
+
+def _result_from_outcome(
+    database: Database,
+    tool: str,
+    outcome: ActionOutcome,
+    *,
+    rounds: int,
+) -> ControlResult:
+    return ControlResult(
+        reply=outcome.message,
+        rounds=rounds,
+        changed=outcome.changed,
+        proposal=outcome.proposal,
+        undo=outcome.undo,
+        references=references_for_outcome(tool, outcome, database),
+    )
+
+
+def _explicit_memory_body(message: str) -> str | None:
+    match = re.search(
+        r"(?:^|\b)(?:hey[,\s]+)?(?:can you\s+|could you\s+|please\s+)?"
+        r"remember(?:\s+that)?\s+(?P<body>.+?)\s*[.!?]*$",
+        message.strip(),
+        flags=re.IGNORECASE,
+    )
+    if match is None or re.search(
+        r"\b(?:do|did)\s+you\s+remember\b", message, flags=re.IGNORECASE
+    ):
+        return None
+    return _normalize_sentence(match.group("body"))
+
+
+def _lasting_preference_body(message: str) -> str | None:
+    match = re.search(
+        r"\b(?P<body>i\s+(?:like|love|prefer|dislike|hate|need)\b.+|"
+        r"my\s+favo(?:u)?rite\b.+)\s*[.!?]*$",
+        message.strip(),
+        flags=re.IGNORECASE,
+    )
+    return _normalize_sentence(match.group("body")) if match else None
+
+
+def _memory_action_arguments(body: str) -> dict[str, object]:
+    return {
+        "title": "Preference",
+        "body": _normalize_sentence(body),
+        "tags": "preference",
+        "always_include": True,
+    }
+
+
+def _remembered_message(body: str, *, already: bool = False) -> str:
+    statement = _second_person(body).rstrip(".")
+    prefix = "I already remember that" if already else "Remembered that"
+    return f"{prefix} {statement}."
+
+
+def _second_person(value: str) -> str:
+    text = value.strip()
+    substitutions = (
+        (r"^I\b", "you"),
+        (r"\bmy\b", "your"),
+        (r"\bme\b", "you"),
+        (r"\bI'm\b", "you’re"),
+        (r"\bI am\b", "you are"),
+    )
+    for pattern, replacement in substitutions:
+        text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+    return text[:1].lower() + text[1:] if text else text
+
+
+def _normalize_sentence(value: str) -> str:
+    text = " ".join(value.strip().strip("\"'“”‘’").split()).rstrip(".!?")
+    if not text:
+        raise ValueError("There is nothing to remember.")
+    return text[:1].upper() + text[1:] + "."
+
+
+def _project_request(message: str) -> dict[str, str] | None:
+    text = " ".join(message.strip().split()).rstrip(".")
+    if not re.search(
+        r"\b(?:create|start|starting)\b.*\bproject\b",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return None
+    match = re.search(
+        r"\bproject\s+(?:called|named)\s+"
+        r"(?P<name>.+?)(?:\s+(?:about|for)\s+(?P<description>.+))?$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    name = match.group("name").strip().strip("\"'“”‘’")
+    description = (match.group("description") or "").strip()
+    if not name:
+        return None
+    return {"name": name, "description": description}
+
+
+def _schedule_distribution(message: str) -> str | None:
+    if re.search(r"\bweekdays?\b|8\s*hours?\s+each\s+weekday", message, re.I):
+        return "weekdays"
+    if re.search(r"\b(?:include\s+the\s+weekend|weekend|all\s+week)\b", message, re.I):
+        return "all_week"
+    if _DELEGATE_RE.search(message) or _YES_RE.fullmatch(message.strip()):
+        return "weekdays"
+    return None
+
+
+def _format_hours(total_minutes: int) -> str:
+    hours = total_minutes / 60
+    return str(int(hours)) if hours.is_integer() else f"{hours:g}"
+
+
+def _simple_event_request(
+    message: str, *, now: datetime
+) -> dict[str, object] | None:
+    text = " ".join(message.strip().split()).rstrip(".")
+    match = re.fullmatch(
+        r"(?:this\s+)?(?P<day>monday|tuesday|wednesday|thursday|friday|"
+        r"saturday|sunday)\s+i\s+have\s+(?:a|an)\s+(?P<title>.+?)\s+at\s+"
+        r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<period>am|pm)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        match = re.fullmatch(
+            r"(?:please\s+)?(?:put|schedule|add)\s+(?P<title>.+?)\s+"
+            r"(?P<day>monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+            r"(?:\s+at)?\s+(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?"
+            r"\s*(?P<period>am|pm)?",
+            text,
+            flags=re.IGNORECASE,
+        )
+    if match is None:
+        return None
+    return {
+        "title": match.group("title").strip(),
+        "day": match.group("day").casefold(),
+        "hour": int(match.group("hour")),
+        "minute": int(match.group("minute") or "0"),
+        "period": (
+            match.group("period").upper() if match.group("period") else None
+        ),
+    }
+
+
+def _missing_time_event_request(message: str) -> dict[str, object] | None:
+    text = " ".join(message.strip().split()).rstrip(".")
+    match = re.fullmatch(
+        r"(?:please\s+)?(?:put|schedule|add)\s+(?P<title>.+?)\s+"
+        r"(?P<day>monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match is None or re.search(r"\bevery\b", text, flags=re.IGNORECASE):
+        return None
+    return {
+        "title": match.group("title").strip(),
+        "day": match.group("day").casefold(),
+    }
+
+
+def _create_simple_event(
+    database: Database,
+    values: dict[str, object],
+    *,
+    now: datetime,
+) -> ControlResult:
+    hour = int(values["hour"])
+    minute = int(values["minute"])
+    period = str(values["period"]).upper()
+    if not 1 <= hour <= 12 or not 0 <= minute <= 59:
+        raise ValueError("The event time is invalid.")
+    hour24 = hour % 12 + (12 if period == "PM" else 0)
+    weekdays = {
+        "monday": 0,
+        "tuesday": 1,
+        "wednesday": 2,
+        "thursday": 3,
+        "friday": 4,
+        "saturday": 5,
+        "sunday": 6,
+    }
+    offset = (weekdays[str(values["day"])] - now.weekday()) % 7
+    if offset == 0:
+        offset = 7
+    target = now.date() + timedelta(days=offset)
+    start = datetime.combine(target, time(hour24, minute), now.tzinfo)
+    outcome = ControlActionService(database).handle(
+        ActionRequest(
+            "create_event",
+            {
+                "title": str(values["title"]),
+                "when": start.isoformat(timespec="minutes"),
+                "duration_minutes": 60,
+            },
+        ),
+        now=now,
+    )
+    return _result_from_outcome(database, "create_event", outcome, rounds=0)
+
+
+def _clock_answer(message: str) -> dict[str, object] | None:
+    match = re.search(
+        r"\b(?:make it\s+|at\s+)?(?P<hour>\d{1,2})"
+        r"(?::(?P<minute>\d{2}))?\s*(?P<period>am|pm)?\b",
+        message,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    return {
+        "hour": int(match.group("hour")),
+        "minute": int(match.group("minute") or "0"),
+        "period": (
+            match.group("period").upper() if match.group("period") else None
+        ),
+    }
+
+
+def _ordinal_answer(message: str) -> int | None:
+    values = {"first": 0, "second": 1, "third": 2}
+    return next(
+        (index for word, index in values.items() if re.search(rf"\b{word}\b", message, re.I)),
+        None,
+    )
+
+
+def _looks_like_unrelated_topic(message: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:^|\b)(?:hello|hi|hey|new topic|explain|what|why|how|"
+            r"tell me|another thing|instead)\b",
+            message,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def _is_you_didnt(message: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"(?:but\s+)?you\s+did(?:\s+not|n't)(?:\s+do\s+it)?[.!]?",
+            " ".join(message.casefold().split()),
+        )
+    )
+
+
+def _verify_recent_change(
+    database: Database,
+    references: tuple[RecentReference, ...],
+) -> ControlResult | None:
+    events = [reference for reference in references if reference.entity == "event"]
+    if not events:
+        return None
+    existing = []
+    for reference in events:
+        try:
+            existing.append(database.get_event(reference.record_id))
+        except KeyError:
+            continue
+    if len(existing) == len(events):
+        return ControlResult(
+            reply=(
+                f"I checked the calendar: all {len(existing)} scheduled "
+                "events are saved."
+            ),
+            rounds=0,
+            references=references,
+        )
+    return ControlResult(
+        reply=(
+            "You’re right—the complete schedule is not in the calendar. "
+            "Please repeat the scheduling request and I’ll retry it safely."
+        ),
+        rounds=0,
+    )
+
+
+def _record_ids_from_arguments(
+    arguments: dict[str, object],
+) -> dict[str, tuple[int, ...]]:
+    result: dict[str, tuple[int, ...]] = {}
+    for entity in ("note", "habit", "project", "event"):
+        key = f"{entity}_id"
+        if key in arguments and arguments[key] is not None:
+            result[entity] = (int(arguments[key]),)
+    return result

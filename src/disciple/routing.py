@@ -11,6 +11,12 @@ GROUNDED_CHAT = "grounded_chat"
 ACTION = "action"
 AMBIGUOUS = "ambiguous"
 UNDO = "undo"
+PENDING_CONTINUATION = "pending_continuation"
+CLARIFICATION = AMBIGUOUS
+DESTRUCTIVE_CONFIRMATION = "destructive_confirmation"
+NORMAL_CONVERSATION = "normal_conversation"
+READ_ONLY_ORGANIZER = "read_only_organizer"
+ORGANIZER_WRITE = "organizer_write"
 AMBIGUOUS_REPLY = "Do you want me to change Disciple or just discuss this?"
 
 _ENTITIES = (
@@ -37,6 +43,27 @@ class RoutedMessage:
     allowed_tools: tuple[str, ...] = ()
     clarification: str = ""
 
+    @property
+    def mode(self) -> str:
+        if self.route == UNDO:
+            return UNDO
+        if self.route == AMBIGUOUS:
+            return CLARIFICATION
+        if self.route == GROUNDED_CHAT:
+            return READ_ONLY_ORGANIZER
+        if self.route == ACTION:
+            read_tools = {
+                "get_today",
+                "search_notes",
+                "list_habits",
+                "list_projects",
+                "list_events",
+            }
+            if self.allowed_tools and set(self.allowed_tools) <= read_tools:
+                return READ_ONLY_ORGANIZER
+            return ORGANIZER_WRITE
+        return NORMAL_CONVERSATION
+
 
 def route_message(value: str) -> RoutedMessage:
     message = value.strip()
@@ -57,6 +84,34 @@ def route_message(value: str) -> RoutedMessage:
         text,
     ):
         return RoutedMessage(UNDO, message)
+    if re.search(
+        r"\b(?:schedule|plan|work)\b.*\b\d{1,3}(?:\.\d+)?\s*hours?\b"
+        r".*\bnext week\b",
+        text,
+    ) or re.search(
+        r"\b\d{1,3}(?:\.\d+)?\s*hours?\b.*\b(?:work|schedule)\b"
+        r".*\bnext week\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("schedule_work",))
+    if re.search(
+        r"\b(?:can|could|will|would)\s+you\s+remember\s+that\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("save_context_note",))
+    if re.search(
+        r"\b(?:i(?:'m| am)\s+starting|i(?:'m| am)\s+creating|start)\s+"
+        r"(?:a\s+)?project\s+(?:called|named)\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("create_project",))
+    if re.fullmatch(
+        r"(?:this\s+)?(?:monday|tuesday|wednesday|thursday|friday|"
+        r"saturday|sunday)\s+i\s+have\s+(?:a|an)\s+.+\s+at\s+"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("create_event",))
     if re.search(
         r"\bcreate\s+(?:a\s+)?project\s+(?:called|named)\b.*\band\b.*"
         r"\b(?:link|attach|add)\b.*\b(?:note|to it|under it)\b",
@@ -86,6 +141,7 @@ def route_message(value: str) -> RoutedMessage:
         return RoutedMessage(ACTION, message, ("create_conversation_note",))
     if (
         text.startswith("remember that ")
+        or text.startswith("please remember that ")
         or text.startswith("keep in mind that ")
         or text.startswith("for future advice")
         or re.search(r"\bsave\b.*\bas context\b", text)
@@ -134,6 +190,12 @@ def route_message(value: str) -> RoutedMessage:
     ):
         return RoutedMessage(ACTION, message, ("update_event",))
     if re.fullmatch(
+        r"(?:please\s+)?move\s+(?:it|that)\s+(?:to\s+)?"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?[.!]?",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("update_event",))
+    if re.fullmatch(
         r"(?:please\s+)?rename\s+(?:it|that)\s+(?:to\s+)?.+",
         text,
     ):
@@ -153,6 +215,11 @@ def route_message(value: str) -> RoutedMessage:
         text,
     ):
         return RoutedMessage(GROUNDED_CHAT, message)
+    if re.search(
+        r"\b(?:show|list)\b.*\b(?:today|today's)\b.*\b(?:organizer|items?)\b",
+        text,
+    ):
+        return RoutedMessage(ACTION, message, ("get_today",))
     if re.fullmatch(
         r"(?:please\s+)?(?:add|make|create)\s+.+\s+"
         r"(?:every\s*day|everyday|daily|weekdays?|every\s+"

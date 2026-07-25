@@ -34,6 +34,7 @@ from disciple.control import (
 from disciple.credentials import CredentialStore, default_credential_store
 from disciple.db import ChatMessage, ChatSession, Database
 from disciple.prompts import chat_system_prompt
+from disciple.prompts import safe_chat_output
 from disciple.provider import (
     CancellationToken,
     OpenAICompatibleProvider,
@@ -53,17 +54,28 @@ from disciple.references import (
     load_references,
     save_references,
 )
+from disciple.local_intents import (
+    RetryAction,
+    handle_local_intent,
+    project_candidate_from_chat,
+    remember_candidate_from_chat,
+    save_action_confirmation,
+    save_rate_limited_intent,
+)
+from disciple.pending import clear_pending
 from disciple.settings import (
     chat_capable_models,
     load_discovered_models,
     load_prompt_sections,
     load_settings,
+    model_deprecation_warning,
     provider_config,
     save_settings,
     configured_timezone_name,
 )
 from disciple.undo import UndoAction, UndoManager, UndoUnavailable
 from disciple.workflows import FollowUp, execute_bounded_workflow
+from disciple.instrumentation import BehaviorMetric, record_behavior_metric
 from disciple.views.confirmation import (
     ConfirmationCard,
     UndoResultCard,
@@ -204,6 +216,9 @@ class ChatPage(Gtk.Box):
         self._stream_label: Gtk.Label | None = None
         self._stream_text = ""
         self._control_busy = False
+        self._generation_user_message: dict[int, str] = {}
+        self._generation_prompt_characters: dict[int, int] = {}
+        self._pending_confirmation_card: ConfirmationCard | None = None
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         header.add_css_class("page-header")
@@ -413,6 +428,10 @@ class ChatPage(Gtk.Box):
         effective = provider_config(self.database, self.credentials)
         self.model_selector.set_models(
             effective.model, load_discovered_models(self.database)
+        )
+        warning = model_deprecation_warning(effective.model)
+        self.model_selector.set_tooltip_text(
+            warning or "Model used for the next message"
         )
         overridden = bool(
             {"DISCIPLE_LLM_MODEL", "GROQ_MODEL"}
@@ -636,13 +655,58 @@ class ChatPage(Gtk.Box):
         )
         self._append_bubble(message.role, message.content)
         self._derive_title(routed.message)
-        if routed.route == UNDO:
+        forced_chat = content.lstrip().lower().startswith("/ask")
+        zone = local_timezone(configured_timezone_name(self.database))
+        local_result = (
+            None
+            if forced_chat or routed.route == UNDO
+            else handle_local_intent(
+                self.database,
+                self.session_id,
+                routed.message,
+                now=datetime.now(zone),
+                references=load_references(
+                    self.database, self.session_id
+                ),
+            )
+        )
+        if local_result is not None:
+            record_behavior_metric(
+                BehaviorMetric(
+                    "pending_or_local_action",
+                    "",
+                    0,
+                    len(routed.message),
+                    (
+                        0
+                        if isinstance(local_result, RetryAction)
+                        else len(local_result.reply)
+                    ),
+                    0,
+                    "success",
+                )
+            )
+            if self._pending_confirmation_card is not None:
+                parent = self._pending_confirmation_card.get_parent()
+                if parent is not None:
+                    self.messages.remove(self._pending_confirmation_card)
+                self._pending_confirmation_card = None
+            if isinstance(local_result, RetryAction):
+                self._start_action(
+                    local_result.message, local_result.allowed_tools
+                )
+            else:
+                self._control_busy = True
+                self._set_ready(False)
+                self._handle_control_result(self.session_id, local_result)
+        elif routed.route == UNDO:
             try:
                 reply_text = self.on_undo_latest()
             except (UndoUnavailable, ValueError, KeyError) as exc:
                 reply_text = str(exc)
             else:
                 clear_references(self.database, self.session_id)
+            clear_pending(self.database, self.session_id, reason="undo")
             reply = self.database.add_chat_message(
                 self.session_id, "assistant", reply_text
             )
@@ -713,6 +777,10 @@ class ChatPage(Gtk.Box):
         generation = self._generation
         session_id = self.session_id
         self._active_generation = generation
+        self._generation_user_message[generation] = content
+        self._generation_prompt_characters[generation] = sum(
+            len(item["content"]) for item in payload
+        )
         self._cancellation = CancellationToken()
         self._stream_text = ""
         self._stream_label = self._append_bubble("assistant", "")
@@ -734,6 +802,9 @@ class ChatPage(Gtk.Box):
             self.provider,
             messages,
             cancellation,
+            # Stream visibly; the completed text is re-checked by the
+            # uncommitted-success/capability guard in _finish_stream, which
+            # replaces the message if it makes a false claim.
             lambda delta: GLib.idle_add(
                 self._apply_stream_delta, generation, delta
             ),
@@ -754,8 +825,32 @@ class ChatPage(Gtk.Box):
             return GLib.SOURCE_REMOVE
         self._active_generation = None
         self._cancellation = None
+        user_message = self._generation_user_message.pop(generation, "")
+        prompt_characters = self._generation_prompt_characters.pop(
+            generation, 0
+        )
+        if result.text:
+            result = replace(result, text=safe_chat_output(result.text))
+            self._stream_text = result.text
+            if self._stream_label is not None:
+                self._stream_label.set_label(readable_markdown(result.text))
         if result.text:
             self.database.add_chat_message(session_id, "assistant", result.text)
+            zone = local_timezone(configured_timezone_name(self.database))
+            remember_candidate_from_chat(
+                self.database,
+                session_id,
+                user_message,
+                result.text,
+                now=datetime.now(zone),
+            )
+            project_candidate_from_chat(
+                self.database,
+                session_id,
+                user_message,
+                result.text,
+                now=datetime.now(zone),
+            )
         elif self._stream_label is not None:
             parent = self._stream_label.get_parent()
             if parent is not None:
@@ -769,6 +864,17 @@ class ChatPage(Gtk.Box):
             self._show_error(result.error)
         else:
             self._set_ready(True)
+        record_behavior_metric(
+            BehaviorMetric(
+                "chat",
+                "",
+                0,
+                prompt_characters,
+                len(result.text),
+                1,
+                "failure" if result.error else "success",
+            )
+        )
         self._refresh_sessions()
         return GLib.SOURCE_REMOVE
 
@@ -824,6 +930,7 @@ class ChatPage(Gtk.Box):
     ) -> None:
         worker_database: Database | None = None
         original_content = content
+        current: datetime | None = None
         try:
             if str(self.database.path) == ":memory:":
                 raise ControlError(
@@ -866,6 +973,19 @@ class ChatPage(Gtk.Box):
                 conversation=conversation,
             )
         except (ControlError, ProviderError) as exc:
+            if (
+                isinstance(exc, ProviderError)
+                and exc.kind == "rate_limit"
+                and worker_database is not None
+                and current is not None
+            ):
+                save_rate_limited_intent(
+                    worker_database,
+                    session_id,
+                    original_content,
+                    allowed_tools,
+                    now=current,
+                )
             GLib.idle_add(self._show_control_error, session_id, exc)
         except Exception:
             GLib.idle_add(
@@ -909,6 +1029,14 @@ class ChatPage(Gtk.Box):
     def _append_safety_confirmation(self, pending: PendingAction) -> None:
         """Confirm only substantial replacement or similarly disruptive writes."""
         self._remove_welcome()
+        zone = local_timezone(configured_timezone_name(self.database))
+        save_action_confirmation(
+            self.database,
+            self.session_id,
+            pending,
+            now=datetime.now(zone),
+            destructive=pending.tool == "delete_event",
+        )
         card: ConfirmationCard
 
         def confirm() -> None:
@@ -921,6 +1049,10 @@ class ChatPage(Gtk.Box):
                 self._set_ready(True)
                 return
             self.messages.remove(card)
+            self._pending_confirmation_card = None
+            clear_pending(
+                self.database, self.session_id, reason="completed"
+            )
             save_references(
                 self.database,
                 self.session_id,
@@ -945,6 +1077,10 @@ class ChatPage(Gtk.Box):
             self.database.add_chat_message(
                 self.session_id, "assistant", reply
             )
+            self._pending_confirmation_card = None
+            clear_pending(
+                self.database, self.session_id, reason="cancelled"
+            )
             self._control_busy = False
             self._set_ready(True)
 
@@ -965,6 +1101,10 @@ class ChatPage(Gtk.Box):
             destructive=pending.tool == "delete_event",
         )
         self.messages.append(card)
+        self._pending_confirmation_card = card
+        # Keep textual yes/no available as an accessible continuation path.
+        self._control_busy = False
+        self._set_ready(True)
         GLib.idle_add(self._scroll_to_bottom)
 
     def _append_action_result(self, message: str, action: UndoAction) -> None:
@@ -973,6 +1113,7 @@ class ChatPage(Gtk.Box):
 
         def after_undo() -> None:
             clear_references(self.database, self.session_id)
+            clear_pending(self.database, self.session_id, reason="undo")
             self.on_data_changed()
 
         card = UndoResultCard(

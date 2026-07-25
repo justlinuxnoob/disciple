@@ -34,7 +34,7 @@ def save_references(
             "record_id": item.record_id,
             "label": item.label,
         }
-        for item in references[:3]
+        for item in references[:14]
     ]
     database.add_chat_message(
         session_id,
@@ -88,6 +88,41 @@ def load_references(
         )
         if valid:
             return valid
+    return ()
+
+
+def load_reference_snapshot(
+    database: Database,
+    session_id: int,
+    *,
+    limit: int = 30,
+) -> tuple[RecentReference, ...]:
+    """Load the latest raw reference set for explicit state verification."""
+    visible_since_reference = 0
+    for message in reversed(
+        database.list_chat_messages(session_id, limit=limit)
+    ):
+        if message.role in {"user", "assistant"}:
+            visible_since_reference += 1
+            if visible_since_reference > 4:
+                return ()
+            continue
+        if message.role != "system" or not message.content.startswith(
+            _REFERENCE_PREFIX
+        ):
+            continue
+        try:
+            values = json.loads(message.content[len(_REFERENCE_PREFIX) :])
+            return tuple(
+                RecentReference(
+                    entity=str(item["entity"]),
+                    record_id=int(item["record_id"]),
+                    label=str(item["label"]),
+                )
+                for item in values
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
     return ()
 
 

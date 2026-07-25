@@ -87,6 +87,27 @@ class CalendarEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class CalendarEventDraft:
+    title: str
+    start_datetime: datetime
+    end_datetime: datetime
+    description: str = ""
+    all_day: bool = False
+    recurrence: str | None = None
+    project_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarBatchResult:
+    events: tuple[CalendarEvent, ...]
+    created_ids: tuple[int, ...]
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.created_ids)
+
+
+@dataclass(frozen=True, slots=True)
 class ChatMessage:
     id: int
     session_id: int
@@ -467,6 +488,12 @@ class Database:
         limit: int = 3,
         exclude_ids: tuple[int, ...] = (),
     ) -> list[Note]:
+        """Retrieve relevant context notes, excluding ones already included.
+
+        Always-included notes stay eligible here so that a saved memory beyond
+        the always-include cap can still be found by relevance instead of
+        becoming unreachable.
+        """
         stopwords = {
             "a", "an", "and", "are", "at", "be", "do", "for", "i", "in",
             "is", "it", "me", "my", "of", "on", "or", "the", "to", "what",
@@ -496,7 +523,6 @@ class Database:
             LEFT JOIN projects ON projects.id = project_notes.project_id
             WHERE notes_fts MATCH ?
               AND notes.use_as_context = 1
-              AND notes.always_include = 0
               {exclusions}
             ORDER BY bm25(notes_fts), notes.updated_at DESC, notes.id DESC
             LIMIT ?
@@ -948,6 +974,147 @@ class Database:
         )
         self.connection.commit()
         return self.get_event(cursor.lastrowid)
+
+    def create_event_batch(
+        self, drafts: list[CalendarEventDraft]
+    ) -> CalendarBatchResult:
+        """Validate and insert at most 14 events in one all-or-nothing write.
+
+        An exact repeat returns the already persisted batch. A partial overlap
+        is rejected so a caller cannot accidentally produce a mixed schedule.
+        """
+        if not drafts:
+            raise ValueError("A calendar batch requires at least one event.")
+        if len(drafts) > 14:
+            raise ValueError("A calendar batch can contain at most 14 events.")
+
+        normalized: list[CalendarEventDraft] = []
+        keys: set[tuple[object, ...]] = set()
+        for draft in drafts:
+            clean_title = draft.title.strip()
+            if not clean_title:
+                raise ValueError("Event title is required.")
+            self._validate_event_range(
+                draft.start_datetime, draft.end_datetime
+            )
+            if draft.project_id is not None:
+                self.get_project(draft.project_id)
+            item = CalendarEventDraft(
+                title=clean_title,
+                start_datetime=draft.start_datetime,
+                end_datetime=draft.end_datetime,
+                description=draft.description.strip(),
+                all_day=bool(draft.all_day),
+                recurrence=draft.recurrence,
+                project_id=draft.project_id,
+            )
+            key = self._event_draft_key(item)
+            if key in keys:
+                raise ValueError("A calendar batch contains duplicate events.")
+            keys.add(key)
+            normalized.append(item)
+
+        created_ids: list[int] = []
+        matched_ids: list[int] = []
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            for draft in normalized:
+                duplicate = self.connection.execute(
+                    """
+                    SELECT id FROM calendar_events
+                    WHERE title = ?
+                      AND start_datetime = ?
+                      AND end_datetime = ?
+                      AND all_day = ?
+                      AND COALESCE(project_id, -1) = COALESCE(?, -1)
+                    ORDER BY id
+                    LIMIT 1
+                    """,
+                    (
+                        draft.title,
+                        draft.start_datetime.isoformat(timespec="minutes"),
+                        draft.end_datetime.isoformat(timespec="minutes"),
+                        int(draft.all_day),
+                        draft.project_id,
+                    ),
+                ).fetchone()
+                if duplicate is not None:
+                    matched_ids.append(int(duplicate["id"]))
+
+            if matched_ids and len(matched_ids) != len(normalized):
+                raise ValueError(
+                    "Part of this schedule already exists; no events were added."
+                )
+            if not matched_ids:
+                now = _utc_now()
+                for draft in normalized:
+                    cursor = self.connection.execute(
+                        """
+                        INSERT INTO calendar_events(
+                            title, description, start_datetime, end_datetime,
+                            all_day, recurrence, project_id, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            draft.title,
+                            draft.description,
+                            draft.start_datetime.isoformat(timespec="minutes"),
+                            draft.end_datetime.isoformat(timespec="minutes"),
+                            int(draft.all_day),
+                            draft.recurrence,
+                            draft.project_id,
+                            now,
+                            now,
+                        ),
+                    )
+                    created_ids.append(int(cursor.lastrowid))
+            self.connection.commit()
+        except Exception:
+            if self.connection.in_transaction:
+                self.connection.rollback()
+            raise
+
+        event_ids = matched_ids or created_ids
+        return CalendarBatchResult(
+            events=tuple(self.get_event(event_id) for event_id in event_ids),
+            created_ids=tuple(created_ids),
+        )
+
+    def delete_events(self, event_ids: tuple[int, ...]) -> None:
+        """Delete an exact event group transactionally for grouped Undo."""
+        unique_ids = tuple(dict.fromkeys(int(value) for value in event_ids))
+        if not unique_ids:
+            raise ValueError("No calendar events were selected.")
+        placeholders = ",".join("?" for _ in unique_ids)
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            found = self.connection.execute(
+                f"SELECT COUNT(*) AS count FROM calendar_events "
+                f"WHERE id IN ({placeholders})",
+                unique_ids,
+            ).fetchone()
+            if found is None or int(found["count"]) != len(unique_ids):
+                raise KeyError("One or more calendar events no longer exist.")
+            self.connection.execute(
+                f"DELETE FROM calendar_events WHERE id IN ({placeholders})",
+                unique_ids,
+            )
+            self.connection.commit()
+        except Exception:
+            if self.connection.in_transaction:
+                self.connection.rollback()
+            raise
+
+    @staticmethod
+    def _event_draft_key(draft: CalendarEventDraft) -> tuple[object, ...]:
+        return (
+            draft.title,
+            draft.start_datetime.isoformat(timespec="minutes"),
+            draft.end_datetime.isoformat(timespec="minutes"),
+            draft.all_day,
+            draft.project_id,
+        )
 
     def get_event(self, event_id: int) -> CalendarEvent:
         row = self.connection.execute(
