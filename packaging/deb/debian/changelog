@@ -1,3 +1,13 @@
+disciple (1.1.0-1) unstable; urgency=medium
+
+  * Native resizable window with a collapsible sidebar and header-bar
+    controls.
+  * Compact model picker that hides incompatible models.
+  * Editable assistant instructions with factory defaults.
+  * Calmer default assistant voice and tighter visual design.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 13:00:00 +0300
+
 disciple (1.0.0-1) unstable; urgency=medium
 
   * First stable release: complete organizer, unified chat with
