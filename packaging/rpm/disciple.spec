@@ -6,6 +6,7 @@ Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Calm, local-first personal organizer for Linux
 License:        GPL-3.0-or-later
+URL:            https://github.com/justlinuxnoob/disciple
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 

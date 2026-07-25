@@ -32,6 +32,8 @@
     </ul>
   </description>
   <launchable type="desktop-id">io.github.disciple.Disciple.desktop</launchable>
+  <url type="homepage">https://github.com/justlinuxnoob/disciple</url>
+  <url type="bugtracker">https://github.com/justlinuxnoob/disciple/issues</url>
   <provides>
     <binary>disciple</binary>
   </provides>
