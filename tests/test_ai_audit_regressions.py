@@ -174,6 +174,38 @@ def test_hour_block_larger_than_a_day_asks_instead_of_guessing() -> None:
     database.close()
 
 
+def test_event_titles_drop_articles_and_trailing_day_qualifiers() -> None:
+    """"add a dentist appointment next Tuesday at 3 pm" titled the event
+    "a dentist appointment next" before this fix."""
+    cases = {
+        "add a dentist appointment next Tuesday at 3 pm": (
+            "dentist appointment",
+            date(2026, 7, 28),
+        ),
+        "add an interview this Thursday at 11 am": (
+            "interview",
+            date(2026, 7, 30),
+        ),
+        "schedule lunch with Sam friday at 1 pm": (
+            "lunch with Sam",
+            date(2026, 7, 31),
+        ),
+        "Sunday i have a meeting at 7 pm": ("meeting", date(2026, 7, 26)),
+    }
+    for message, (expected_title, expected_day) in cases.items():
+        database = Database(":memory:")
+        session_id = database.create_chat_session("Event").id
+        result = handle_local_intent(database, session_id, message, now=NOW)
+        assert result is not None and result.changed, message
+        events = database.list_events()
+        assert len(events) == 1, message
+        assert events[0].title == expected_title, message
+        assert (
+            events[0].start_datetime.astimezone(ZONE).date() == expected_day
+        ), message
+        database.close()
+
+
 def test_ordinary_appointment_without_a_time_still_asks_for_one() -> None:
     database = Database(":memory:")
     session_id = database.create_chat_session("Event").id

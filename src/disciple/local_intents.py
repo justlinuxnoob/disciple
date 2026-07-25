@@ -881,8 +881,11 @@ def _simple_event_request(
         )
     if match is None:
         return None
+    title = _clean_event_title(match.group("title"))
+    if not title:
+        return None
     return {
-        "title": match.group("title").strip(),
+        "title": title,
         "day": match.group("day").casefold(),
         "hour": int(match.group("hour")),
         "minute": int(match.group("minute") or "0"),
@@ -890,6 +893,20 @@ def _simple_event_request(
             match.group("period").upper() if match.group("period") else None
         ),
     }
+
+
+def _clean_event_title(value: str) -> str:
+    """Drop a leading article and a trailing day qualifier from a title.
+
+    "add a dentist appointment next Tuesday at 3 pm" should title the event
+    "dentist appointment", not "a dentist appointment next".
+    """
+    title = " ".join(value.strip().split()).strip("\"'“”‘’")
+    title = re.sub(r"^(?:a|an|the)\s+", "", title, flags=re.IGNORECASE)
+    title = re.sub(
+        r"\s+(?:next|this|on|coming|for)$", "", title, flags=re.IGNORECASE
+    )
+    return title.strip()
 
 
 def _missing_time_event_request(message: str) -> dict[str, object] | None:
@@ -908,10 +925,10 @@ def _missing_time_event_request(message: str) -> dict[str, object] | None:
         or re.search(r"\b\d{1,3}(?:\.\d+)?\s*hours?\b", text, flags=re.IGNORECASE)
     ):
         return None
-    return {
-        "title": match.group("title").strip(),
-        "day": match.group("day").casefold(),
-    }
+    title = _clean_event_title(match.group("title"))
+    if not title:
+        return None
+    return {"title": title, "day": match.group("day").casefold()}
 
 
 def _create_simple_event(

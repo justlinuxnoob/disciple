@@ -1,3 +1,13 @@
+disciple (1.1.3-1) unstable; urgency=medium
+
+  * AI reliability: explicit memories, "yes" continuations, statement-form
+    project creation, and exact bounded calendar schedules now run locally
+    with no provider request and one grouped undo.
+  * Fixed unreachable saved memories, a read-only action allowlist for
+    unrouted requests, mis-parsed hour blocks, and buffered chat streaming.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 16:00:00 +0300
+
 disciple (1.1.2-1) unstable; urgency=medium
 
   * Fix a grey floating panel behind the Chat and Notes lists and a black

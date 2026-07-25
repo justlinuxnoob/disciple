@@ -2,7 +2,7 @@
 %global pysitelib %(python3 -c "import sysconfig; print(sysconfig.get_path('purelib', vars={'base': '/usr', 'platbase': '/usr'}))")
 
 Name:           disciple
-Version:        1.1.2
+Version:        1.1.3
 Release:        1%{?dist}
 Summary:        Calm, local-first personal organizer for Linux
 License:        GPL-3.0-or-later
@@ -71,6 +71,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 
 %changelog
+* Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.3-1
+- AI reliability: local memory/yes-continuations, statement-form projects,
+  exact bounded calendar schedules with grouped undo, restored streaming.
+
 * Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.2-1
 - Fix grey floating panel behind Chat/Notes lists and black box behind the
   model picker; secondary panels now match the content background.
