@@ -54,6 +54,16 @@
     <name>Disciple contributors</name>
   </developer>
   <releases>
+    <release version="1.1.5" date="2026-07-25">
+      <description>
+        <p>
+          Completes the false-success fix: a proposed habit with a long
+          explanation, a single-quoted label, or an offer phrased "Would you
+          like me to add this habit?" is now captured and really created on
+          acceptance, and normal chat can no longer claim a record exists.
+        </p>
+      </description>
+    </release>
     <release version="1.1.4" date="2026-07-25">
       <description>
         <p>

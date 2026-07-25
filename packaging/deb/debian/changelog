@@ -1,3 +1,12 @@
+disciple (1.1.5-1) unstable; urgency=medium
+
+  * Capture proposed habits whose explanation is long or whose label is
+    single-quoted, and more offer phrasings, so acceptance really creates
+    the habit.
+  * Block "Habit created:" and "it's now in your habit list" style claims.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 18:30:00 +0300
+
 disciple (1.1.4-1) unstable; urgency=medium
 
   * Actions Disciple proposes are kept as pending proposals and executed on

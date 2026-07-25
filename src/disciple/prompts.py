@@ -166,6 +166,18 @@ _CLAIM_PATTERNS = (
 # Phrasings that are organizer claims on their own, with no object needed.
 _UNCONDITIONAL_CLAIMS = (
     re.compile(r"\bi(?:'ll| will)\s+remember\b", re.IGNORECASE),
+    # "Habit created:", "Habit created successfully" — a record noun followed
+    # directly by a past participle, with no linking verb.
+    re.compile(
+        rf"\b(?:{_ORGANIZER_NOUNS})\s+(?:{_SUCCESS_VERBS})\b",
+        re.IGNORECASE,
+    ),
+    # "It's now in your habit list", "that is now on your calendar" — claiming
+    # the record now exists somewhere.
+    re.compile(
+        r"\b(?:is|are|'s|it's)?\s*now\s+(?:in|on)\s+(?:your|the|my)\b",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"\bmark(?:ed|ing)?\s+(?:(?:it|that|this|them|as)\s+)*"
         r"(?:complete|completed|done)\b",

@@ -17,12 +17,18 @@ from dataclasses import dataclass, replace
 
 @dataclass(frozen=True, slots=True)
 class ProposedAction:
-    """A concrete action Disciple offered, with validated arguments."""
+    """A concrete action Disciple offered, with validated arguments.
+
+    ``arguments`` holds only fields the local action schema accepts.
+    ``details`` keeps the longer explanation from the proposal for reference;
+    habits have no description column, so it is never persisted.
+    """
 
     tool: str
     arguments: dict[str, object]
     missing_fields: tuple[str, ...] = ()
     question: str = ""
+    details: str = ""
 
     @property
     def ready(self) -> bool:
@@ -82,13 +88,28 @@ _WEEKDAY_NAMES = (
 )
 
 
+def normalize_reply(message: str) -> str:
+    """Collapse whitespace and fold typographic quotes to plain ASCII.
+
+    Chat clients and models produce "let's" with a curly apostrophe, which
+    must match the same acceptance wording as the straight one.
+    """
+    folded = (
+        message.replace("’", "'")
+        .replace("‘", "'")
+        .replace("“", '"')
+        .replace("”", '"')
+    )
+    return " ".join(folded.strip().split())
+
+
 def is_acceptance(message: str) -> bool:
     """Return whether a short reply plainly accepts a pending proposal.
 
     Handles a bare acknowledgement ("ok"), an explicit go-ahead ("set it"),
     and the two combined ("okay, set it").
     """
-    text = " ".join(message.strip().split())
+    text = normalize_reply(message)
     if not text or len(text) > 60:
         return False
     remainder = text
@@ -104,7 +125,7 @@ def is_acceptance(message: str) -> bool:
 
 def is_rejection(message: str) -> bool:
     """Return whether a short reply plainly rejects a pending proposal."""
-    return bool(_REJECTION.match(" ".join(message.strip().split())))
+    return bool(_REJECTION.match(normalize_reply(message)))
 
 
 def extract_proposal(assistant_message: str) -> ProposedAction | None:
@@ -136,7 +157,7 @@ def apply_modification(
     "Make it 10 minutes" keeps the recurrence and only changes the duration.
     Returns None when the message is not a recognized modification.
     """
-    text = " ".join(message.strip().split())
+    text = normalize_reply(message)
     if not re.search(
         r"\b(?:make|change|set|use|instead|rather)\b", text, re.IGNORECASE
     ):
@@ -247,14 +268,114 @@ def _proposed_habit(text: str) -> ProposedAction | None:
     if re.search(r"\bnon[- ]negotiable\b", text, re.IGNORECASE):
         arguments["non_negotiable"] = True
     return ProposedAction(
-        "create_habit", arguments, missing_fields=missing, question=question
+        "create_habit",
+        arguments,
+        missing_fields=missing,
+        question=question,
+        details=_habit_details(text),
     )
+
+
+# A quoted label next to the word habit/routine, in either order:
+# "a 'no-screen' habit" or 'habit "Drink water"'. Single, double, and smart
+# quotes all count.
+_QUOTE = "\"'“”‘’"
+_LABELLED_HABIT = (
+    re.compile(
+        rf"[{_QUOTE}](?P<label>[^{_QUOTE}]{{2,40}})[{_QUOTE}]\s*"
+        rf"(?:habits?|routines?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"(?:habits?|routines?)\s*[:\-—]?\s*"
+        rf"[{_QUOTE}](?P<label>[^{_QUOTE}]{{2,40}})[{_QUOTE}]",
+        re.IGNORECASE,
+    ),
+)
+# A time-of-day qualifier that keeps a short label meaningful.
+_QUALIFIER = re.compile(
+    r"\b(?:before\s+bed(?:time)?|at\s+bedtime|before\s+sleep|"
+    r"after\s+dinner|after\s+lunch|after\s+work|before\s+breakfast|"
+    r"in\s+the\s+morning|in\s+the\s+evening|at\s+night|first\s+thing)\b",
+    re.IGNORECASE,
+)
+
+
+# Words that describe a habit rather than name it.
+_FILLER_ADJECTIVES = frozenset(
+    {
+        "good", "great", "simple", "small", "new", "daily", "nightly",
+        "healthy", "easy", "quick", "better", "nice", "useful", "helpful",
+        "strong", "consistent", "solid", "little", "regular", "similar",
+        "such", "same", "other", "another", "first", "second", "next",
+    }
+)
+
+
+def _habit_details(text: str) -> str:
+    """Keep the explanatory clause of a habit proposal for reference."""
+    match = re.search(
+        r"\bhabits?\b\s*(?:of|:|—|-|like|could be|would be|is)?\s*"
+        r"(?P<body>[A-Za-z][^.!?;]{2,200})",
+        text,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return ""
+    body = _strip_trailing_offer(match.group("body"))
+    return _sentence(body) if len(body) >= 12 else ""
 
 
 def _habit_name(text: str) -> str:
     """Pull the habit itself out of a recommendation sentence."""
     candidates: list[str] = []
-    quoted = re.findall(r"[\"“]([^\"”]{3,80})[\"”]", text)
+    # A quoted label beside "habit" is the clearest name the assistant gave.
+    for pattern in _LABELLED_HABIT:
+        match = pattern.search(text)
+        if match is None:
+            continue
+        label = " ".join(match.group("label").replace("-", " ").split())
+        qualifier = _QUALIFIER.search(text)
+        if qualifier is not None:
+            qualifier_text = " ".join(qualifier.group(0).split()).lower()
+            # "before bedtime" reads better as "before bed" in a short name.
+            qualifier_text = qualifier_text.replace(
+                "before bedtime", "before bed"
+            ).replace("at bedtime", "before bed")
+            if qualifier_text not in label.lower():
+                label = f"{label} {qualifier_text}"
+        candidates.append(label)
+    # "a stretching habit", "a journaling habit before bed": the descriptive
+    # word can precede "habit" instead of following it.
+    modifier = re.search(
+        r"\b(?:a|an|the|this|that|one)\s+(?P<pre>[A-Za-z][\w'-]*"
+        r"(?:\s+[\w'-]+){0,3})\s+(?:habits?|routines?)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if modifier is not None:
+        pre = " ".join(modifier.group("pre").split())
+        if pre.casefold() not in _FILLER_ADJECTIVES:
+            qualifier = _QUALIFIER.search(text)
+            if qualifier is not None:
+                extra = " ".join(qualifier.group(0).split()).lower()
+                extra = extra.replace("before bedtime", "before bed").replace(
+                    "at bedtime", "before bed"
+                )
+                if extra not in pre.lower():
+                    pre = f"{pre} {extra}"
+            candidates.append(pre)
+    # "A short walk each evening is a good habit."
+    subject = re.search(
+        r"\b(?:a|an)\s+(?P<subj>[^.!?;]{3,50}?)\s+"
+        r"(?:is|makes|would be|can be)\s+(?:a|an)\s+(?:[a-z]+\s+){0,2}"
+        r"(?:habits?|routines?)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if subject is not None:
+        candidates.append(subject.group("subj"))
+    quoted = re.findall(rf"[\"“]([^\"”]{{3,80}})[\"”]", text)
     candidates.extend(quoted)
     marked = re.search(
         r"\bhabits?\b\s*(?:of|:|—|-|like|could be|would be|is)?\s*"
@@ -281,16 +402,40 @@ def _habit_name(text: str) -> str:
     return ""
 
 
-def _clean_habit_name(value: str) -> str:
-    name = " ".join(value.strip().split())
-    # Drop an offer that trails the recommendation in the same sentence.
-    name = re.split(
-        r"\s*(?:—|–|—)?\s*(?:let me know|would you like|want me to|"
+def _strip_trailing_offer(value: str) -> str:
+    """Drop an offer that trails the recommendation in the same sentence."""
+    return re.split(
+        r"\s*(?:—|–)?\s*(?:let me know|would you like|want me to|"
         r"shall i|should i|i can (?:add|create|save|set up|schedule))",
-        name,
+        " ".join(value.strip().split()),
         maxsplit=1,
         flags=re.IGNORECASE,
     )[0]
+
+
+def _shorten_to_name(value: str, limit: int = 60) -> str:
+    """Trim a long descriptive clause down to a usable habit name.
+
+    A long explanation used to be rejected outright, which silently dropped
+    the whole proposal. Cutting at a natural boundary keeps a short, faithful
+    name instead.
+    """
+    name = value.strip()
+    if len(name) <= limit:
+        return name
+    for separator in (",", ";", " and ", " to ", " or ", " so ", " because "):
+        head = name.split(separator, 1)[0].strip()
+        if 3 <= len(head) <= limit:
+            return head
+    clipped = name[:limit].rsplit(" ", 1)[0].strip()
+    return clipped or name[:limit].strip()
+
+
+def _clean_habit_name(value: str) -> str:
+    name = _strip_trailing_offer(value)
+    name = re.sub(
+        r"^for\s+(?:you|me|us)\s*[:,-]?\s*", "", name, flags=re.IGNORECASE
+    )
     # Remove the schedule clause; it is captured separately as recurrence.
     name = re.sub(
         r"[,;]?\s*(?:for\s+)?(?:\d|one|two|three|four|five|six|seven)\s*"
@@ -319,14 +464,15 @@ def _clean_habit_name(value: str) -> str:
         flags=re.IGNORECASE,
     )
     name = name.strip(" ,.;:-–—\"'“”")
-    if len(name) < 3 or len(name) > 80:
-        return ""
     # A whole recommendation sentence is not a habit name.
     if re.search(
         r"\b(?:let me know|would you like|i can|you could consider)\b",
         name,
         re.IGNORECASE,
     ):
+        return ""
+    name = _shorten_to_name(name)
+    if len(name) < 3:
         return ""
     return name[:1].upper() + name[1:]
 

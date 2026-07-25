@@ -458,3 +458,151 @@ def test_provider_errors_never_leak_tool_plumbing_to_the_user() -> None:
         )
     )
     assert "secret detail" not in friendly_provider_message(other)
+
+
+# --- Second reported transcript: an offer phrased as "add this habit to your
+# Disciple tracker", with a quoted label and a long explanatory clause. The
+# clause was 91 characters, and _clean_habit_name rejected anything over 80,
+# so no proposal was captured at all and normal chat fabricated success.
+
+SCREEN_PROPOSAL = (
+    "Try a 'no-screen' habit: turn off phones, tablets, and computers at "
+    "least 30 minutes before bedtime and read or stretch instead. Would you "
+    "like me to add this habit to your Disciple tracker?"
+)
+
+
+def test_screen_habit_proposal_is_captured_with_a_clean_name() -> None:
+    from disciple.proposals import extract_proposal
+
+    proposal = extract_proposal(SCREEN_PROPOSAL)
+    assert proposal is not None, "the offer must be recognised"
+    assert proposal.tool == "create_habit"
+    assert proposal.arguments["schedule"] == "daily"
+    name = str(proposal.arguments["name"])
+    # A short, human name -- never the whole paragraph.
+    assert len(name) <= 40, name
+    assert "screen" in name.lower() and "bed" in name.lower()
+    assert "turn off phones" not in name.lower()
+    assert "would you like" not in name.lower()
+    # The explanation is kept for reference but is not the name.
+    assert "read or stretch" in proposal.details.lower()
+
+
+@pytest.mark.parametrize(
+    "accepted",
+    [
+        "Okay, let's set it.",
+        "Let's set it.",
+        "Set that up.",
+        "Add it.",
+        "Sounds good, do it.",
+        "Yes please.",
+        "Go ahead.",
+    ],
+)
+def test_screen_habit_transcript_commits_one_daily_habit(accepted: str) -> None:
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Wind down").id
+    database.add_chat_message(session_id, "user", "Help me wind down at night.")
+    database.add_chat_message(session_id, "assistant", SCREEN_PROPOSAL)
+    proposal_candidate_from_chat(database, session_id, SCREEN_PROPOSAL, now=NOW)
+
+    result = handle_local_intent(database, session_id, accepted, now=NOW)
+    assert result is not None and result.changed, accepted
+    assert result.undo is not None, "the committed result must offer Undo"
+    habits = database.list_habits()
+    assert len(habits) == 1, accepted
+    assert habits[0].recurrence == "daily"
+    assert habits[0].weekdays == ()
+    assert result.reply.startswith("Created daily habit")
+    assert habits[0].name in result.reply
+    assert load_pending(database, session_id, now=NOW) is None
+    result.undo.apply(database)
+    assert database.list_habits() == []
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "Try a bedtime reading habit. Would you like me to add this habit?",
+        "Try a journaling habit before bed. "
+        "Would you like me to add this habit to your Disciple tracker?",
+        "Consider a stretching habit every morning. Shall I add it?",
+        "I can add that habit for you: drink water after waking up.",
+        "A short walk each evening is a good habit. Want me to set that up?",
+        "Try a journaling habit before bed. Would you like me to create it?",
+    ],
+)
+def test_offer_phrasings_capture_a_short_habit_name(offer: str) -> None:
+    from disciple.proposals import extract_proposal
+
+    proposal = extract_proposal(offer)
+    assert proposal is not None, offer
+    assert proposal.tool == "create_habit"
+    name = str(proposal.arguments["name"])
+    assert 3 <= len(name) <= 45, (offer, name)
+    for forbidden in ("would you like", "shall i", "want me to", "i can add"):
+        assert forbidden not in name.lower(), (offer, name)
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Offer").id
+    proposal_candidate_from_chat(database, session_id, offer, now=NOW)
+    result = handle_local_intent(database, session_id, "yes please", now=NOW)
+    assert result is not None and result.changed, offer
+    assert len(database.list_habits()) == 1, offer
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Habit created: 'No-screen 30 min before bed…' "
+        "It's now in your Disciple habit list.",
+        "Habit created:",
+        "Habit created successfully",
+        "Your habit is now created",
+        "It's now in your habit list",
+        "I added that habit",
+        "That has now been added",
+        "Done — it is set up",
+        "Note created.",
+        "Project added successfully",
+        "That is now on your calendar",
+    ],
+)
+def test_record_existence_claims_are_blocked(claim: str) -> None:
+    assert claims_committed_change(claim), claim
+    assert safe_chat_output(claim) == UNVERIFIED_SUCCESS_REPLY, claim
+
+
+def test_talking_about_the_habit_list_is_still_allowed() -> None:
+    for reply in (
+        "You can see it in your habit list on the Habits page.",
+        "Walking daily is one of the best habits you can build.",
+        "A habit works best when it follows an existing routine.",
+    ):
+        assert not claims_committed_change(reply), reply
+        assert safe_chat_output(reply) == reply, reply
+
+
+def test_typographic_apostrophes_are_accepted() -> None:
+    """Chat clients and models write "let’s" with a curly apostrophe."""
+    from disciple.proposals import is_acceptance, is_rejection
+
+    for accepted in ("Okay, let’s set it.", "Let’s set it.", "let’s do it"):
+        assert is_acceptance(accepted), accepted
+    assert is_rejection("Don’t.")
+
+
+def test_curly_apostrophe_acceptance_commits_the_habit() -> None:
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Wind down").id
+    proposal_candidate_from_chat(database, session_id, SCREEN_PROPOSAL, now=NOW)
+    result = handle_local_intent(
+        database, session_id, "Okay, let’s set it.", now=NOW
+    )
+    assert result is not None and result.changed
+    assert len(database.list_habits()) == 1
+    assert database.list_habits()[0].recurrence == "daily"
+    database.close()

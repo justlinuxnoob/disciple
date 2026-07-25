@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.1.5 — 2026-07-25
+
+Completes the false-success fix for a second real transcript.
+
+### Fixed
+- A habit proposal whose explanation ran past 80 characters was dropped
+  entirely: the name cleaner rejected any candidate longer than that instead
+  of shortening it, so no pending proposal was stored and normal chat then
+  claimed "Habit created:" while nothing existed. Long clauses are now
+  trimmed at a natural boundary into a short name.
+- A quoted label written with single or smart quotes ('no-screen') was
+  invisible to the parser, which only accepted double quotes.
+- Offers phrased "Would you like me to add this habit to your Disciple
+  tracker?", "Shall I add it?", "I can add that habit for you", and "Want me
+  to set that up?" now capture a structured proposal, including when the
+  descriptive word comes before the word "habit" ("a journaling habit").
+- Acceptance written with a typographic apostrophe ("Okay, let’s set it.")
+  is recognised; replies are folded to plain quotes before matching.
+- The false-success guard now blocks a record noun followed directly by a
+  past participle ("Habit created:", "Project added successfully") and
+  claims that a record now exists somewhere ("It's now in your habit list").
+
+The explanatory sentence from a proposal is kept with the pending action for
+reference. Habits have no description column, and the schema is unchanged,
+so it is not persisted.
+
+
 ## 1.1.4 — 2026-07-25
 
 Fixes a false-success bug: the assistant could say a habit "has been
