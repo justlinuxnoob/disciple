@@ -256,6 +256,35 @@ def test_conversation_summary_creates_one_concise_normal_project_note() -> None:
     database.close()
 
 
+def test_conversation_summary_strips_unwanted_markdown_before_storage() -> None:
+    database = Database(":memory:")
+    provider = FakeProvider(
+        action(
+            "create_conversation_note",
+            title="Clear decision",
+            body=(
+                "**Summary**\n- Use one list.\n\n"
+                "## Decisions\n- Keep notes readable."
+            ),
+        )
+    )
+
+    result = ControlController(database, provider).run(
+        "Save this conversation as a note.",
+        now=NOW,
+        require_action=True,
+        allowed_tools=("create_conversation_note",),
+        conversation=[],
+    )
+
+    assert result.changed
+    body = database.list_notes()[0].body
+    assert "**" not in body
+    assert "##" not in body
+    assert body.startswith("Summary\n• Use one list.")
+    database.close()
+
+
 def test_explicit_context_is_visible_and_disabled_context_is_not_in_prompt() -> None:
     database = Database(":memory:")
     result = ControlActionService(database).handle(

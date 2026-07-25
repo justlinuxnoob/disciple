@@ -10,7 +10,9 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
 from disciple.action_policy import replaces_substantial_content
+from disciple.chat_format import readable_markdown
 from disciple.db import Database, Note
+from disciple.interaction import ADAPTIVE_SIDEBAR_WIDTH
 from disciple.undo import UndoAction
 from disciple.views.confirmation import present_confirmation
 
@@ -32,15 +34,28 @@ class NotesPage(Gtk.Box):
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         header.add_css_class("page-header")
+        self.list_button = Gtk.Button(
+            icon_name="sidebar-show-symbolic",
+            tooltip_text="Show note list",
+            valign=Gtk.Align.CENTER,
+        )
+        self.list_button.add_css_class("flat")
+        self.list_button.set_visible(False)
+        self.list_button.connect("clicked", self._toggle_note_list)
+        header.append(self.list_button)
         title_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True
         )
-        self.page_title = Gtk.Label(label="Notes", xalign=0)
+        self.page_title = Gtk.Label(label="Notes", xalign=0, ellipsize=3)
+        self.page_title.set_size_request(0, -1)
         self.page_title.add_css_class("page-title")
         title_box.append(self.page_title)
         self.page_subtitle = Gtk.Label(
-            label="Write it down. Find it later.", xalign=0
+            label="Write it down. Find it later.",
+            xalign=0,
+            ellipsize=3,
         )
+        self.page_subtitle.set_size_request(0, -1)
         self.page_subtitle.add_css_class("page-subtitle")
         title_box.append(self.page_subtitle)
         header.append(title_box)
@@ -67,23 +82,37 @@ class NotesPage(Gtk.Box):
         modes.append(context_mode)
         self.append(modes)
 
-        body = Gtk.Paned(
-            orientation=Gtk.Orientation.HORIZONTAL,
+        self.split_view = Adw.OverlaySplitView(
+            sidebar=self._build_note_list(),
+            content=self._build_editor(),
             hexpand=True,
             vexpand=True,
-            shrink_start_child=False,
-            shrink_end_child=False,
         )
-        body.set_position(330)
-        body.set_start_child(self._build_note_list())
-        body.set_end_child(self._build_editor())
-        self.append(body)
+        self.split_view.set_min_sidebar_width(220)
+        self.split_view.set_max_sidebar_width(330)
+        self.split_view.set_sidebar_width_fraction(0.34)
+        self.split_view.set_collapsed(False)
+        self.split_view.set_pin_sidebar(True)
+        self.split_view.set_show_sidebar(True)
+        adaptive = Adw.BreakpointBin(child=self.split_view)
+        adaptive.set_size_request(300, 280)
+        narrow = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse(
+                f"max-width: {ADAPTIVE_SIDEBAR_WIDTH}px"
+            )
+        )
+        narrow.add_setter(self.split_view, "collapsed", True)
+        narrow.add_setter(self.split_view, "pin-sidebar", False)
+        narrow.add_setter(self.split_view, "show-sidebar", False)
+        narrow.add_setter(self.list_button, "visible", True)
+        adaptive.add_breakpoint(narrow)
+        self.append(adaptive)
         self.refresh_list()
 
     def _build_note_list(self) -> Gtk.Widget:
         pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         pane.add_css_class("note-list")
-        pane.set_size_request(260, -1)
+        pane.set_size_request(220, -1)
 
         self.search = Gtk.SearchEntry(placeholder_text="Search notes")
         self.search.set_margin_start(12)
@@ -127,10 +156,55 @@ class NotesPage(Gtk.Box):
         empty.append(copy)
         self.editor_stack.add_named(empty, "empty")
 
+        reader = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        reader.set_margin_start(24)
+        reader.set_margin_end(24)
+        reader.set_margin_bottom(24)
+        reader_actions = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=8
+        )
+        self.reader_delete_button = Gtk.Button(label="Delete")
+        self.reader_delete_button.add_css_class("danger")
+        self.reader_delete_button.connect("clicked", self._on_delete)
+        reader_actions.append(self.reader_delete_button)
+        reader_actions.append(Gtk.Box(hexpand=True))
+        edit = Gtk.Button(label="Edit")
+        edit.add_css_class("suggested-action")
+        edit.connect("clicked", self._on_edit)
+        reader_actions.append(edit)
+        reader.append(reader_actions)
+        self.reader_title = Gtk.Label(
+            xalign=0, wrap=True, selectable=True
+        )
+        self.reader_title.add_css_class("note-read-title")
+        reader.append(self.reader_title)
+        self.reader_details = Gtk.Label(
+            xalign=0, wrap=True, selectable=True
+        )
+        self.reader_details.add_css_class("muted")
+        reader.append(self.reader_details)
+        reader_scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        reader_scroll.set_policy(
+            Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
+        )
+        reader_scroll.set_propagate_natural_width(False)
+        self.reader_body = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            editable=False,
+            cursor_visible=False,
+            top_margin=8,
+            bottom_margin=20,
+        )
+        self.reader_body.add_css_class("note-read-body")
+        reader_scroll.set_child(self.reader_body)
+        reader_scroll.connect("notify::width", self._adapt_reader_margins)
+        reader.append(reader_scroll)
+        self.editor_stack.add_named(reader, "reader")
+
         editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        editor.set_margin_start(28)
-        editor.set_margin_end(32)
-        editor.set_margin_bottom(28)
+        editor.set_margin_start(24)
+        editor.set_margin_end(24)
+        editor.set_margin_bottom(24)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.delete_button = Gtk.Button(label="Delete")
@@ -149,52 +223,11 @@ class NotesPage(Gtk.Box):
         self.title_entry.add_css_class("editor-field")
         editor.append(self.title_entry)
 
-        self.tags_entry = Gtk.Entry(
-            placeholder_text="Tags, separated by commas"
-        )
-        self.tags_entry.add_css_class("editor-field")
-        editor.append(self.tags_entry)
-
-        project_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        project_label = Gtk.Label(label="Project", xalign=0, hexpand=True)
-        project_label.add_css_class("item-title")
-        project_row.append(project_label)
-        self.project_dropdown = Gtk.DropDown()
-        self.project_dropdown.set_size_request(190, -1)
-        project_row.append(self.project_dropdown)
-        editor.append(project_row)
-        self.refresh_projects()
-
-        context_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        context_card.add_css_class("context-options")
-        context_card.append(
-            self._switch_row(
-                "Keep in Assistant Context",
-                "Move this note into or out of the visible context area.",
-                "context_note_switch",
-            )
-        )
-        context_card.append(
-            self._switch_row(
-                "Enabled for assistant",
-                "Allow relevant local retrieval for model requests.",
-                "context_switch",
-            )
-        )
-        context_card.append(
-            self._switch_row(
-                "Always include in assistant context",
-                "Include within the small context budget on every request.",
-                "always_switch",
-            )
-        )
-        self.context_note_switch.connect(
-            "notify::active", self._on_context_note_toggled
-        )
-        self.context_switch.connect("notify::active", self._on_context_toggled)
-        editor.append(context_card)
-
         body_scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        body_scroll.set_min_content_height(180)
+        body_scroll.set_policy(
+            Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
+        )
         body_scroll.add_css_class("editor-field")
         self.body_view = Gtk.TextView(
             wrap_mode=Gtk.WrapMode.WORD_CHAR,
@@ -206,6 +239,56 @@ class NotesPage(Gtk.Box):
         self.body_view.set_vexpand(True)
         body_scroll.set_child(self.body_view)
         editor.append(body_scroll)
+
+        properties = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        properties.set_margin_top(8)
+        self.tags_entry = Gtk.Entry(
+            placeholder_text="Tags, separated by commas"
+        )
+        self.tags_entry.add_css_class("editor-field")
+        properties.append(self.tags_entry)
+
+        project_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        project_label = Gtk.Label(label="Project", xalign=0, hexpand=True)
+        project_label.add_css_class("item-title")
+        project_row.append(project_label)
+        self.project_dropdown = Gtk.DropDown()
+        self.project_dropdown.set_size_request(160, -1)
+        project_row.append(self.project_dropdown)
+        properties.append(project_row)
+        self.refresh_projects()
+
+        context_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        context_card.add_css_class("context-options")
+        context_card.append(
+            self._switch_row(
+                "Assistant Context",
+                "Let Disciple use this note in helpful conversations.",
+                "context_note_switch",
+            )
+        )
+        context_card.append(
+            self._switch_row(
+                "Available to the assistant",
+                "Use this note when it is relevant.",
+                "context_switch",
+            )
+        )
+        context_card.append(
+            self._switch_row(
+                "Use in every conversation",
+                "Include this note even when the topic is different.",
+                "always_switch",
+            )
+        )
+        self.context_note_switch.connect(
+            "notify::active", self._on_context_note_toggled
+        )
+        self.context_switch.connect("notify::active", self._on_context_toggled)
+        properties.append(context_card)
+        self.properties = Gtk.Expander(label="Note details")
+        self.properties.set_child(properties)
+        editor.append(self.properties)
 
         self.editor_stack.add_named(editor, "editor")
         self.editor_stack.set_visible_child_name("empty")
@@ -264,7 +347,18 @@ class NotesPage(Gtk.Box):
         except KeyError:
             self.current_note_id = None
             self.delete_button.set_visible(False)
+            self.reader_delete_button.set_visible(False)
             self.editor_stack.set_visible_child_name("empty")
+
+    def _toggle_note_list(self, _button: Gtk.Button) -> None:
+        self.split_view.set_show_sidebar(not self.split_view.get_show_sidebar())
+
+    def _adapt_reader_margins(
+        self, scroller: Gtk.ScrolledWindow, _parameter: object
+    ) -> None:
+        margin = max(12, (scroller.get_width() - 820) // 2)
+        self.reader_body.set_left_margin(margin)
+        self.reader_body.set_right_margin(margin)
 
     def refresh_list(self, select_id: int | None = None) -> None:
         selected = select_id if select_id is not None else self.current_note_id
@@ -325,7 +419,7 @@ class NotesPage(Gtk.Box):
                 label=(
                     "Always included"
                     if note.always_include
-                    else "Relevant when searched"
+                    else "Used when relevant"
                     if note.use_as_context
                     else "Disabled"
                 ),
@@ -352,7 +446,9 @@ class NotesPage(Gtk.Box):
             details.add_css_class("muted")
             content.append(details)
 
-        excerpt_text = " ".join(note.body.split()) or "Empty note"
+        excerpt_text = (
+            " ".join(readable_markdown(note.body).split()) or "Empty note"
+        )
         excerpt = Gtk.Label(
             label=excerpt_text,
             xalign=0,
@@ -377,7 +473,10 @@ class NotesPage(Gtk.Box):
         self.always_switch.set_sensitive(self.context_view)
         self.body_view.get_buffer().set_text("")
         self.delete_button.set_visible(False)
+        self.properties.set_expanded(self.context_view)
         self.editor_stack.set_visible_child_name("editor")
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_sidebar(False)
         self.title_entry.grab_focus()
 
     def _on_note_selected(
@@ -396,7 +495,46 @@ class NotesPage(Gtk.Box):
         self.always_switch.set_sensitive(note.use_as_context)
         self.body_view.get_buffer().set_text(note.body)
         self.delete_button.set_visible(True)
+        self.reader_delete_button.set_visible(True)
+        self._show_note_reader(note)
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_sidebar(False)
+
+    def _show_note_reader(self, note: Note) -> None:
+        self.reader_title.set_label(note.title)
+        details: list[str] = []
+        if note.project_name:
+            details.append(f"Project: {note.project_name}")
+        if note.tags.strip():
+            details.append(f"Tags: {note.tags}")
+        if note.is_context:
+            if not note.use_as_context:
+                details.append("Assistant Context · Disabled")
+            elif note.always_include:
+                details.append("Assistant Context · Used in every conversation")
+            else:
+                details.append("Assistant Context · Used when relevant")
+        try:
+            updated = datetime.fromisoformat(note.updated_at).astimezone()
+            details.append(f"Updated {updated.strftime('%b %-d, %Y at %-I:%M %p')}")
+        except ValueError:
+            pass
+        self.reader_details.set_label(" · ".join(details))
+        self.reader_details.set_visible(bool(details))
+        self.reader_body.get_buffer().set_text(
+            readable_markdown(note.body)
+            if note.body.strip()
+            else "This note is empty."
+        )
+        self.editor_stack.set_visible_child_name("reader")
+
+    def _on_edit(self, _button: Gtk.Button) -> None:
+        if self.current_note_id is None:
+            return
+        note = self.database.get_note(self.current_note_id)
+        self.properties.set_expanded(note.is_context)
         self.editor_stack.set_visible_child_name("editor")
+        self.body_view.grab_focus()
 
     def _on_save(self, _button: Gtk.Button) -> None:
         buffer = self.body_view.get_buffer()
@@ -469,6 +607,7 @@ class NotesPage(Gtk.Box):
             self.refresh_list()
         else:
             self.refresh_list(select_id=note.id)
+            self._show_note_reader(note)
         self.on_undo(f'Saved note “{note.title}”.', action)
         self.on_changed()
 
@@ -480,7 +619,7 @@ class NotesPage(Gtk.Box):
             "Assistant Context" if self.context_view else "Notes"
         )
         self.page_subtitle.set_label(
-            "Everything Disciple may use as personal context."
+            "Review and control what Disciple may use in conversations."
             if self.context_view
             else "Write it down. Find it later."
         )
@@ -515,8 +654,9 @@ class NotesPage(Gtk.Box):
         if self.current_note_id is None:
             return
         note_id = self.current_note_id
+        note = self.database.get_note(note_id)
         dialog = Adw.AlertDialog(
-            heading="Delete this note?",
+            heading=f'Delete “{note.title}”?',
             body="This permanently removes the note from this device.",
         )
         dialog.add_response("cancel", "Cancel")

@@ -34,9 +34,11 @@ from disciple.provider import (
 from disciple.prompts import RESPONSE_LENGTHS
 from disciple.settings import (
     AppSettings,
+    load_discovered_models,
     load_settings,
     provider_config,
     provider_config_for_settings,
+    save_discovered_models,
     save_settings,
     validate_settings,
 )
@@ -73,11 +75,12 @@ class SettingsPage(Gtk.Box):
         self.append(header)
 
         scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_width(False)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         content.set_margin_start(32)
         content.set_margin_end(32)
         content.set_margin_bottom(32)
-        content.set_size_request(520, -1)
         content.set_halign(Gtk.Align.FILL)
 
         provider_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
@@ -187,7 +190,13 @@ class SettingsPage(Gtk.Box):
         self.status = Gtk.Label(xalign=0, wrap=True)
         self.status.set_visible(False)
         content.append(self.status)
-        scroll.set_child(content)
+        clamp = Adw.Clamp(
+            maximum_size=960,
+            tightening_threshold=760,
+            hexpand=True,
+        )
+        clamp.set_child(content)
+        scroll.set_child(clamp)
         self.append(scroll)
         self.refresh()
 
@@ -208,6 +217,9 @@ class SettingsPage(Gtk.Box):
             {"system": 0, "light": 1, "dark": 2}.get(settings.appearance, 0)
         )
         self.api_key.set_text("")
+        self._set_discovered_models(
+            load_discovered_models(self.database), settings.model
+        )
         effective = provider_config(self.database, self.credentials)
         if effective.credential_source == "keyring":
             self.api_key.set_property(
@@ -443,15 +455,22 @@ class SettingsPage(Gtk.Box):
         self, models: list[str], message: str, error: bool
     ) -> bool:
         current = self.model.get_text().strip()
+        if not error:
+            save_discovered_models(self.database, models)
+        self._set_discovered_models(models, current)
+        self.refresh_models_button.set_sensitive(True)
+        self._show_provider_status(message, error=error)
+        return GLib.SOURCE_REMOVE
+
+    def _set_discovered_models(
+        self, models: list[str], current: str
+    ) -> None:
         values = ["Choose a discovered model", *models]
         self.discovered_models.set_model(Gtk.StringList.new(values))
         self.discovered_models.set_sensitive(bool(models))
         self.discovered_models.set_selected(
             models.index(current) + 1 if current in models else 0
         )
-        self.refresh_models_button.set_sensitive(True)
-        self._show_provider_status(message, error=error)
-        return GLib.SOURCE_REMOVE
 
     def _discovered_model_changed(
         self, dropdown: Gtk.DropDown, _parameter: object

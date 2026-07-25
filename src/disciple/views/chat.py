@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 
 import gi
 
@@ -13,6 +14,7 @@ from disciple.chat_format import readable_markdown
 from disciple.chat_stream import StreamResult, stream_chat_response
 from disciple.chat_titles import derive_chat_title
 from disciple.context import ContextBuilder
+from disciple.interaction import ADAPTIVE_SIDEBAR_WIDTH, chat_enter_action
 from disciple.control import (
     ControlActionService,
     ControlController,
@@ -32,7 +34,12 @@ from disciple.routing import (
     UNDO,
     route_message,
 )
-from disciple.settings import load_settings, provider_config
+from disciple.settings import (
+    load_discovered_models,
+    load_settings,
+    provider_config,
+    save_settings,
+)
 from disciple.undo import UndoAction, UndoManager, UndoUnavailable
 from disciple.views.confirmation import (
     ConfirmationCard,
@@ -73,31 +80,60 @@ class ChatPage(Gtk.Box):
         self._stream_text = ""
         self._control_busy = False
 
-        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         header.add_css_class("page-header")
+        self.chats_button = Gtk.Button(
+            icon_name="sidebar-show-symbolic",
+            tooltip_text="Show recent chats",
+            valign=Gtk.Align.CENTER,
+        )
+        self.chats_button.add_css_class("flat")
+        self.chats_button.set_visible(False)
+        self.chats_button.connect("clicked", self._toggle_sessions)
+        header.append(self.chats_button)
+        title_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True
+        )
         title = Gtk.Label(label="Chat", xalign=0)
         title.add_css_class("page-title")
-        header.append(title)
+        title_box.append(title)
         subtitle = Gtk.Label(
             label=(
                 "Talk normally, or ask Disciple to work with your local organizer."
             ),
             xalign=0,
+            ellipsize=3,
         )
         subtitle.add_css_class("page-subtitle")
-        header.append(subtitle)
+        title_box.append(subtitle)
+        header.append(title_box)
+        self.model_selector = Gtk.DropDown()
+        self.model_selector.set_size_request(190, -1)
+        self.model_selector.set_valign(Gtk.Align.CENTER)
+        self.model_selector.set_tooltip_text(
+            "Model used for the next message"
+        )
+        self.model_selector.connect(
+            "notify::selected", self._model_changed
+        )
+        header.append(self.model_selector)
+        provider_settings = Gtk.Button(
+            icon_name="emblem-system-symbolic",
+            tooltip_text="AI Provider settings",
+            valign=Gtk.Align.CENTER,
+        )
+        provider_settings.add_css_class("flat")
+        provider_settings.connect(
+            "clicked", lambda _button: self.on_open_settings()
+        )
+        header.append(provider_settings)
         self.append(header)
 
-        page = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            hexpand=True,
-            vexpand=True,
-        )
         session_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         session_panel.add_css_class("chat-sessions")
-        session_panel.set_size_request(176, -1)
+        session_panel.set_size_request(190, -1)
         session_panel.set_hexpand(False)
-        session_panel.set_margin_start(20)
+        session_panel.set_margin_start(16)
         session_panel.set_margin_bottom(24)
         new_chat = Gtk.Button(label="New chat")
         new_chat.add_css_class("suggested-action")
@@ -115,11 +151,10 @@ class ChatPage(Gtk.Box):
         self.session_list.connect("row-selected", self._select_session)
         session_scroll.set_child(self.session_list)
         session_panel.append(session_scroll)
-        page.append(session_panel)
 
         conversation = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        conversation.set_margin_start(20)
-        conversation.set_margin_end(32)
+        conversation.set_margin_start(18)
+        conversation.set_margin_end(24)
         conversation.set_margin_bottom(24)
         conversation.set_hexpand(True)
         conversation.set_vexpand(True)
@@ -149,7 +184,7 @@ class ChatPage(Gtk.Box):
             right_margin=12,
         )
         self.input_view.set_tooltip_text(
-            "Write a message. /do forces an action; /ask forces conversation."
+            "Enter sends · Shift+Enter starts a new line"
         )
         input_scroll.set_child(self.input_view)
         composer.append(input_scroll)
@@ -165,7 +200,7 @@ class ChatPage(Gtk.Box):
         composer.append(self.stop_button)
         self.send_button = Gtk.Button(
             icon_name="mail-send-symbolic",
-            tooltip_text="Send message (Ctrl+Enter)",
+            tooltip_text="Send message (Enter)",
             valign=Gtk.Align.END,
         )
         self.send_button.add_css_class("suggested-action")
@@ -177,9 +212,41 @@ class ChatPage(Gtk.Box):
         keys.connect("key-pressed", self._on_key_pressed)
         self.input_view.add_controller(keys)
         conversation.append(composer)
-        page.append(conversation)
-        self.append(page)
+        input_hint = Gtk.Label(
+            label="Enter to send · Shift+Enter for a new line",
+            xalign=1,
+            halign=Gtk.Align.END,
+        )
+        input_hint.add_css_class("composer-hint")
+        conversation.append(input_hint)
 
+        self.split_view = Adw.OverlaySplitView(
+            sidebar=session_panel,
+            content=conversation,
+            hexpand=True,
+            vexpand=True,
+        )
+        self.split_view.set_min_sidebar_width(176)
+        self.split_view.set_max_sidebar_width(220)
+        self.split_view.set_sidebar_width_fraction(0.24)
+        self.split_view.set_collapsed(False)
+        self.split_view.set_pin_sidebar(True)
+        self.split_view.set_show_sidebar(True)
+        adaptive = Adw.BreakpointBin(child=self.split_view)
+        adaptive.set_size_request(300, 280)
+        narrow = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse(
+                f"max-width: {ADAPTIVE_SIDEBAR_WIDTH}px"
+            )
+        )
+        narrow.add_setter(self.split_view, "collapsed", True)
+        narrow.add_setter(self.split_view, "pin-sidebar", False)
+        narrow.add_setter(self.split_view, "show-sidebar", False)
+        narrow.add_setter(self.chats_button, "visible", True)
+        adaptive.add_breakpoint(narrow)
+        self.append(adaptive)
+
+        self._refresh_model_selector()
         self.refresh_configuration()
         self._refresh_sessions()
         self._load_history()
@@ -217,8 +284,53 @@ class ChatPage(Gtk.Box):
         self.provider = OpenAICompatibleProvider(
             provider_config(self.database, self.credentials)
         )
+        self._refresh_model_selector()
         self.unavailable.set_visible(not self.provider.configured)
         self._set_ready(not self.busy)
+
+    def _refresh_model_selector(self) -> None:
+        effective = provider_config(self.database, self.credentials)
+        models = [effective.model]
+        models.extend(
+            model
+            for model in load_discovered_models(self.database)
+            if model != effective.model
+        )
+        self._updating_model = True
+        self.model_selector.set_model(Gtk.StringList.new(models))
+        self.model_selector.set_selected(0)
+        overridden = bool(
+            {"DISCIPLE_LLM_MODEL", "GROQ_MODEL"}
+            & set(effective.environment_overrides)
+        )
+        self.model_selector.set_sensitive(not overridden and not self.busy)
+        self.model_selector.set_tooltip_text(
+            "The model is set by an environment override"
+            if overridden
+            else "Model used for the next message"
+        )
+        self._updating_model = False
+
+    def _model_changed(
+        self, dropdown: Gtk.DropDown, _parameter: object
+    ) -> None:
+        if getattr(self, "_updating_model", False) or self.busy:
+            return
+        model = dropdown.get_model()
+        item = model.get_item(dropdown.get_selected()) if model else None
+        if item is None:
+            return
+        selected = item.get_string().strip()
+        current = load_settings(self.database)
+        if not selected or selected == current.model:
+            return
+        save_settings(self.database, replace(current, model=selected))
+        self.provider = OpenAICompatibleProvider(
+            provider_config(self.database, self.credentials)
+        )
+
+    def _toggle_sessions(self, _button: Gtk.Button) -> None:
+        self.split_view.set_show_sidebar(not self.split_view.get_show_sidebar())
 
     def refresh_data(self) -> None:
         try:
@@ -288,6 +400,8 @@ class ChatPage(Gtk.Box):
             return
         self.session_id = row.session_id
         self._load_history()
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_sidebar(False)
 
     def _rename_chat(self, session: ChatSession) -> None:
         entry = Gtk.Entry(text=session.title, activates_default=True)
@@ -718,6 +832,13 @@ class ChatPage(Gtk.Box):
         self.stop_button.set_visible(self._active_generation is not None)
         self.stop_button.set_sensitive(self._active_generation is not None)
         self.session_list.set_sensitive(ready)
+        self.model_selector.set_sensitive(
+            ready
+            and not bool(
+                {"DISCIPLE_LLM_MODEL", "GROQ_MODEL"}
+                & set(self.provider.config.environment_overrides)
+            )
+        )
         if ready and configured:
             self.input_view.grab_focus()
 
@@ -728,20 +849,29 @@ class ChatPage(Gtk.Box):
         _keycode: int,
         state: Gdk.ModifierType,
     ) -> bool:
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and (
-            state & Gdk.ModifierType.CONTROL_MASK
-        ):
+        action = chat_enter_action(
+            is_enter=keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter),
+            shift=bool(state & Gdk.ModifierType.SHIFT_MASK),
+            alt_or_super=bool(
+                state
+                & (
+                    Gdk.ModifierType.ALT_MASK
+                    | Gdk.ModifierType.SUPER_MASK
+                )
+            ),
+        )
+        if action == "send":
             self._send(None)
             return True
         return False
 
     def _take_input(self) -> str:
         buffer = self.input_view.get_buffer()
-        content = buffer.get_text(
+        raw = buffer.get_text(
             buffer.get_start_iter(), buffer.get_end_iter(), True
-        ).strip()
-        if content:
-            buffer.set_text("")
+        )
+        content = raw.strip()
+        buffer.set_text("")
         return content
 
     def _scroll_to_bottom(self) -> bool:

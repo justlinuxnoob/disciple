@@ -141,6 +141,11 @@ entities use a separate validated action path. Prefix a message with `/do` to
 force an action or `/ask` to force ordinary conversation; Disciple removes the
 prefix before sending the message.
 
+Press **Enter** to send and **Shift+Enter** to add a line. The active model is
+shown in the Chat header and can be changed there for the next message.
+Models returned by the last user-requested **Refresh Models** remain available
+in this picker; manual model entry and credentials stay in Settings.
+
 The action path is unavailable when no model provider is configured. It uses
 only a fixed allowlist, normalizes common lightweight-model JSON shapes,
 limits the provider to tools relevant to the requested entity, validates every
@@ -163,8 +168,16 @@ Raw action JSON, internal prompts, routing, and model reasoning are not shown.
 Ask “Save this conversation as a note” to create a concise summary rather than
 a transcript. Disciple includes a short title, summary, decisions, and useful
 next steps when present. Add “under Project Name” to link it to an existing
-project. Conversation notes remain normal private notes unless the request
-explicitly says to save context.
+project. Generated summaries are saved as clean, editable plain text.
+Conversation notes remain normal private notes unless the request explicitly
+says to save context.
+
+Selecting a note opens a comfortable read view. Choose **Edit** to change its
+plain text; tags, project, and Assistant Context options live under **Note
+details** so the body keeps most of the available height. At narrower window
+sizes, the note and chat lists move behind the clearly visible sidebar button.
+Use **Ctrl+N** for a new item on Notes, Habits, Projects, Calendar, or Chat, and
+**Ctrl+F** to focus Notes search.
 
 Set the local timezone explicitly when the process environment does not already
 provide the desired one:

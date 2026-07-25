@@ -4,10 +4,11 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, Gdk, Gtk
 
 from disciple.db import Database
 from disciple.credentials import CredentialStore
+from disciple.interaction import page_shortcut
 from disciple.undo import UndoAction, UndoManager, UndoUnavailable
 from disciple.views.calendar import CalendarPage
 from disciple.views.chat import ChatPage
@@ -98,6 +99,41 @@ class DiscipleWindow(Adw.ApplicationWindow):
         first_row = self.navigation.get_row_at_index(0)
         if first_row is not None:
             self.navigation.select_row(first_row)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_window_key_pressed)
+        self.add_controller(keys)
+
+    def _on_window_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: Gdk.ModifierType,
+    ) -> bool:
+        key = Gdk.keyval_name(keyval) or ""
+        action = page_shortcut(
+            key,
+            control=bool(state & Gdk.ModifierType.CONTROL_MASK),
+            shift=bool(state & Gdk.ModifierType.SHIFT_MASK),
+        )
+        page = self.stack.get_visible_child_name()
+        if action == "new":
+            callbacks = {
+                "calendar": lambda: self.calendar_page._open_editor(None),
+                "habits": lambda: self.habits_page._on_new(None),
+                "projects": lambda: self.projects_page._open_editor(None),
+                "notes": lambda: self.notes_page._on_new(None),
+                "chat": lambda: self.chat_page._new_chat(None),
+            }
+            callback = callbacks.get(page)
+            if callback is not None:
+                callback()
+                return True
+        if action == "find" and page == "notes":
+            self.notes_page.search.grab_focus()
+            return True
+        return False
 
     def _build_sidebar(self) -> Gtk.Widget:
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)

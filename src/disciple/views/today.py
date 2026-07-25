@@ -5,8 +5,9 @@ from typing import Callable
 
 import gi
 
+gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Adw, Gtk
 
 from disciple.dates import local_timezone
 from disciple.db import Database, DueHabit
@@ -42,7 +43,13 @@ class TodayPage(Gtk.Box):
         self.content.set_margin_end(32)
         self.content.set_margin_top(8)
         self.content.set_margin_bottom(32)
-        scroll.set_child(self.content)
+        clamp = Adw.Clamp(
+            maximum_size=1_000,
+            tightening_threshold=820,
+            hexpand=True,
+        )
+        clamp.set_child(self.content)
+        scroll.set_child(clamp)
         self.append(scroll)
         self.refresh()
 
@@ -93,7 +100,14 @@ class TodayPage(Gtk.Box):
                 hexpand=True,
                 valign=Gtk.Align.CENTER,
             )
-            name = Gtk.Label(label=due_habit.habit.name, xalign=0)
+            name = Gtk.Label(
+                label=due_habit.habit.name,
+                xalign=0,
+                wrap=True,
+                wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            )
+            name.set_width_chars(1)
+            name.set_size_request(0, -1)
             name.add_css_class("item-title")
             if due_habit.completed:
                 name.add_css_class("completed")
@@ -155,7 +169,14 @@ class TodayPage(Gtk.Box):
                 spacing=3,
                 hexpand=True,
             )
-            title = Gtk.Label(label=event.title, xalign=0)
+            title = Gtk.Label(
+                label=event.title,
+                xalign=0,
+                wrap=True,
+                wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            )
+            title.set_width_chars(1)
+            title.set_size_request(0, -1)
             title.add_css_class("item-title")
             copy.append(title)
             if event.project_name:

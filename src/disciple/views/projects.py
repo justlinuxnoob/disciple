@@ -73,7 +73,13 @@ class ProjectsPage(Gtk.Box):
         self.list_box.set_margin_end(32)
         self.list_box.set_margin_top(8)
         self.list_box.set_margin_bottom(32)
-        scroll.set_child(self.list_box)
+        clamp = Adw.Clamp(
+            maximum_size=1_000,
+            tightening_threshold=820,
+            hexpand=True,
+        )
+        clamp.set_child(self.list_box)
+        scroll.set_child(clamp)
         self.append(scroll)
         self.refresh()
 
@@ -122,52 +128,60 @@ class ProjectsPage(Gtk.Box):
         card.add_css_class("card")
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        title = Gtk.Label(label=project.name, xalign=0, hexpand=True)
+        title = Gtk.Label(
+            label=project.name,
+            xalign=0,
+            hexpand=True,
+            ellipsize=3,
+        )
+        title.set_size_request(0, -1)
         title.add_css_class("section-title")
         top.append(title)
         status = Gtk.Label(label=project.status.title())
         status.add_css_class("status-badge")
         status.add_css_class(f"status-{project.status}")
         top.append(status)
+        card.append(top)
+        actions = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.END,
+        )
         if self.archived_view:
             restore = Gtk.Button(label="Restore")
             restore.add_css_class("flat")
             restore.connect("clicked", lambda _button: self._restore(project.id))
-            top.append(restore)
-            delete = Gtk.Button(
-                icon_name="user-trash-symbolic",
-                tooltip_text="Permanently delete project",
-            )
+            actions.append(restore)
+            delete = Gtk.Button(label="Delete permanently")
             delete.add_css_class("flat")
             delete.add_css_class("danger")
             delete.connect(
                 "clicked", lambda _button: self._confirm_delete(project)
             )
-            top.append(delete)
+            actions.append(delete)
         else:
-            edit = Gtk.Button(
-                icon_name="document-edit-symbolic", tooltip_text="Edit project"
-            )
+            edit = Gtk.Button(label="Edit")
             edit.add_css_class("flat")
             edit.connect("clicked", lambda _button: self._open_editor(project))
-            top.append(edit)
-            archive = Gtk.Button(
-                icon_name="folder-download-symbolic", tooltip_text="Archive project"
-            )
+            actions.append(edit)
+            archive = Gtk.Button(label="Archive")
             archive.add_css_class("flat")
             archive.connect(
                 "clicked", lambda _button: self._archive(project.id)
             )
-            top.append(archive)
-        card.append(top)
+            actions.append(archive)
+        card.append(actions)
 
         if project.description:
             description = Gtk.Label(
                 label=project.description,
                 xalign=0,
                 wrap=True,
+                wrap_mode=Gtk.WrapMode.WORD_CHAR,
                 max_width_chars=80,
             )
+            description.set_width_chars(1)
+            description.set_size_request(0, -1)
             description.add_css_class("muted")
             card.append(description)
 
@@ -180,7 +194,11 @@ class ProjectsPage(Gtk.Box):
             note_heading.add_css_class("item-title")
             card.append(note_heading)
             for note in notes[:3]:
-                linked = Gtk.Label(label=f"• {note.title}", xalign=0)
+                linked = Gtk.Label(
+                    label=f"• {note.title}",
+                    xalign=0,
+                    ellipsize=3,
+                )
                 linked.add_css_class("muted")
                 card.append(linked)
             if len(notes) > 3:

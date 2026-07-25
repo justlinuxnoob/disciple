@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from disciple.chat_format import clean_generated_note
 from disciple.context import ContextBuilder
 from disciple.action_policy import replaces_substantial_content
 from disciple.dates import (
@@ -748,7 +749,7 @@ class ControlActionService:
             )
             values = {
                 "title": raw["title"],
-                "body": raw["body"],
+                "body": clean_generated_note(raw["body"]),
                 "tags": raw.get("tags", ""),
                 "project_id": project_id,
             }
@@ -1290,8 +1291,8 @@ class ControlController:
         if "create_conversation_note" in allowed_tools:
             system += (
                 "\nFor a conversation note, return a short descriptive title "
-                "and a concise body with Summary, Decisions, and Next steps "
-                "when those sections have content. Do not copy the transcript."
+                "and concise plain-text sections named Summary, Decisions, and "
+                "Next steps when useful. Do not use Markdown or copy the transcript."
             )
         messages = [
             {"role": "system", "content": system},

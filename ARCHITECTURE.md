@@ -59,7 +59,7 @@ src/disciple/
 ├── views/
 │   ├── window.py        Window, sidebar, and shared refresh coordination
 │   ├── today.py         Today's due habits and events
-│   ├── notes.py         Notes editor and context controls
+│   ├── notes.py         Adaptive note list, read/edit views, context controls
 │   ├── habits.py        Habits list and editor
 │   ├── projects.py      Project CRUD and linked notes
 │   ├── calendar.py      Month grid, selected-day agenda, and local event CRUD
@@ -155,14 +155,16 @@ safe query before being passed to `MATCH`.
 - `chat_events.py` remains only for compatibility with older stored chat rows.
   Legacy activity and confirmation rows are excluded from the visible chat and
   model history.
-- `chat_format.py` converts a small readable Markdown subset. Chat labels use
-  GTK character wrapping inside a responsive Libadwaita clamp, so long tokens
-  cannot enlarge the window and stored messages are never modified.
+- `chat_format.py` converts the small assistant Markdown subset into readable
+  text and cleans generated summaries before storage. Chat labels use GTK
+  character wrapping inside a responsive Libadwaita clamp, so long tokens
+  cannot enlarge the window.
 - `backup.py` validates versioned JSON in a temporary migrated database,
   creates a SQLite safety copy, and restores all rows transactionally.
 - `settings.py` resolves stored non-secret preferences with environment
   overrides. Provider type, base URL, and model remain non-secret SQLite
-  settings.
+  settings. The last explicitly discovered non-secret model IDs are also kept
+  there so Chat can offer them without startup discovery or network access.
 - `credentials.py` is the only saved-secret boundary. It uses Python `keyring`
   with the Disciple-specific service `io.github.disciple.Disciple` and account
   `llm-api-key`. It may retain a key in process memory only after an explicit

@@ -199,6 +199,19 @@ window,
   border-right: 1px solid @disciple_border;
 }
 
+.note-read-title {
+  color: @disciple_text;
+  font-size: 25px;
+  font-weight: 700;
+}
+
+.note-read-body {
+  background: transparent;
+  color: @disciple_text;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
 .note-list row {
   border-radius: 10px;
   margin: 3px 8px;
@@ -248,8 +261,15 @@ textview {
 }
 
 .chat-sessions {
+  background: @disciple_bg;
   border-right: 1px solid @disciple_border;
   padding-right: 14px;
+}
+
+.composer-hint {
+  color: @disciple_muted;
+  font-size: 11px;
+  margin-top: -6px;
 }
 
 .session-list {

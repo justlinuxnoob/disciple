@@ -101,7 +101,13 @@ class CalendarPage(Gtk.Box):
             spacing=10,
         )
         content.append(self.agenda_box)
-        scroll.set_child(content)
+        clamp = Adw.Clamp(
+            maximum_size=1_100,
+            tightening_threshold=900,
+            hexpand=True,
+        )
+        clamp.set_child(content)
+        scroll.set_child(clamp)
         self.append(scroll)
         self.refresh()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -44,6 +45,37 @@ def save_settings(database: Database, settings: AppSettings) -> None:
     database.set_setting("timezone", settings.timezone.strip())
     database.set_setting("response_length", settings.response_length)
     database.set_setting("appearance", settings.appearance)
+
+
+def load_discovered_models(database: Database) -> list[str]:
+    """Return model IDs from the last user-requested discovery."""
+    raw = database.get_setting("llm_discovered_models", "[]") or "[]"
+    try:
+        values = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return _clean_model_ids(values)
+
+
+def save_discovered_models(database: Database, models: list[str]) -> None:
+    """Persist non-secret provider metadata for the Chat model picker."""
+    database.set_setting(
+        "llm_discovered_models",
+        json.dumps(_clean_model_ids(models), separators=(",", ":")),
+    )
+
+
+def _clean_model_ids(values: object) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    result: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        model = value.strip()
+        if model and model not in result:
+            result.append(model)
+    return result[:200]
 
 
 def validate_settings(settings: AppSettings) -> None:

@@ -80,7 +80,13 @@ class HabitsPage(Gtk.Box):
         self.list_box.set_margin_end(32)
         self.list_box.set_margin_top(8)
         self.list_box.set_margin_bottom(32)
-        scroll.set_child(self.list_box)
+        clamp = Adw.Clamp(
+            maximum_size=1_000,
+            tightening_threshold=820,
+            hexpand=True,
+        )
+        clamp.set_child(self.list_box)
+        scroll.set_child(clamp)
         self.append(scroll)
         self.refresh()
 

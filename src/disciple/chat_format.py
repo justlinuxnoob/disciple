@@ -22,3 +22,19 @@ def readable_markdown(value: str) -> str:
             line = line.replace("`", "")
         lines.append(line)
     return "\n".join(lines).strip()
+
+
+def clean_generated_note(value: str) -> str:
+    """Store generated summaries as tidy, editable plain text."""
+    cleaned = readable_markdown(value)
+    result: list[str] = []
+    previous_blank = False
+    for line in (line.rstrip() for line in cleaned.splitlines()):
+        if not line.strip():
+            if result and not previous_blank:
+                result.append("")
+            previous_blank = True
+            continue
+        result.append(line)
+        previous_blank = False
+    return "\n".join(result).strip()
