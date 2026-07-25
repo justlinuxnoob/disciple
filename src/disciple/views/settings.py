@@ -94,6 +94,20 @@ class SettingsPage(Gtk.Box):
         provider_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
         provider_card.add_css_class("card")
         provider_card.append(self._heading("AI Provider"))
+        provider_help = Gtk.Label(
+            label=(
+                "AI chat and natural-language actions are optional; the rest "
+                "of Disciple works without them. To enable AI, create a free "
+                "API key at console.groq.com/keys and paste it below, or "
+                "choose Custom OpenAI-compatible to point at a local endpoint "
+                "(no key needed). Your key is stored only in the Linux "
+                "keyring (Secret Service), never in a file or backup."
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        provider_help.add_css_class("muted")
+        provider_card.append(provider_help)
         self.provider_type = Gtk.DropDown.new_from_strings(
             ["Groq", "Custom OpenAI-compatible"]
         )
