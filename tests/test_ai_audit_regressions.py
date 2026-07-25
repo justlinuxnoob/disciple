@@ -132,6 +132,60 @@ def test_action_prompt_size_is_bounded_for_every_route() -> None:
         assert len(text) < 900, (tools, len(text))
 
 
+def test_single_day_hour_block_commits_without_a_time_question() -> None:
+    """"Schedule 8 hours for X next Monday" is a work block, not an appointment.
+
+    It used to fall into the missing-start-time parser, which would have
+    created a one hour event titled "8 hours for X".
+    """
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Block").id
+    database.create_project("Live Reliability Test", "")
+    result = handle_local_intent(
+        database,
+        session_id,
+        "Schedule 8 hours for Live Reliability Test next Monday.",
+        now=NOW,
+    )
+    assert result is not None and result.changed
+    assert "Monday, July 27" in result.reply
+    events = database.list_events()
+    assert len(events) == 1
+    event = events[0]
+    assert event.title == "Live Reliability Test work"
+    assert event.start_datetime.astimezone(ZONE).date() == date(2026, 7, 27)
+    minutes = int(
+        (event.end_datetime - event.start_datetime).total_seconds() // 60
+    )
+    assert minutes == 8 * 60
+    database.close()
+
+
+def test_hour_block_larger_than_a_day_asks_instead_of_guessing() -> None:
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Block").id
+    database.create_project("NEO", "")
+    result = handle_local_intent(
+        database, session_id, "schedule 40 hours for NEO next Monday", now=NOW
+    )
+    assert result is not None and not result.changed
+    assert "more than one day" in result.reply
+    assert database.list_events() == []
+    database.close()
+
+
+def test_ordinary_appointment_without_a_time_still_asks_for_one() -> None:
+    database = Database(":memory:")
+    session_id = database.create_chat_session("Event").id
+    result = handle_local_intent(
+        database, session_id, "put dentist tuesday", now=NOW
+    )
+    assert result is not None and not result.changed
+    assert "time" in result.reply.lower()
+    assert database.list_events() == []
+    database.close()
+
+
 def test_forty_hour_schedule_is_exact_and_grouped(
 ) -> None:
     database = Database(":memory:")

@@ -92,6 +92,17 @@ def handle_local_intent(
         database, message, references=references, now=now
     )
     if schedule is not None:
+        # More hours than fit in one day: ask instead of guessing or
+        # mis-parsing it as a single timed appointment.
+        if schedule.get("span") == "day_too_long":
+            hours = _format_hours(int(schedule["total_minutes"]))
+            return ControlResult(
+                reply=(
+                    f"{hours} hours is more than one day. Should I spread "
+                    "that across next week instead?"
+                ),
+                rounds=0,
+            )
         if "project_id" not in schedule:
             candidate_ids = tuple(
                 int(value) for value in schedule.pop("candidate_ids", [])
@@ -129,6 +140,11 @@ def handle_local_intent(
                     + "?"
                 ),
                 rounds=0,
+            )
+        # One named day has no distribution choice, so it commits directly.
+        if schedule.get("span") == "day":
+            return _execute_schedule(
+                database, schedule, distribution="all_week"
             )
         state = new_pending(
             "schedule_distribution",
@@ -556,6 +572,8 @@ def _execute_schedule(
             for offset in range((end_date - start_date).days + 1)
         ]
         distribution_label = "across the week"
+    if len(days) == 1:
+        distribution_label = f"on {days[0].strftime('%A, %B %-d')}"
     if not days or len(days) > 14:
         raise ValueError("The requested schedule is outside the batch limit.")
 
@@ -581,11 +599,14 @@ def _execute_schedule(
     batch = database.create_event_batch(drafts)
     project_name = str(arguments["project_name"])
     hours = _format_hours(total_minutes)
+    when = distribution_label if len(days) == 1 else (
+        f"next week, {distribution_label}"
+    )
     if not batch.changed:
         return ControlResult(
             reply=(
-                f"{hours} hours for {project_name} next week are already "
-                f"scheduled, {distribution_label}."
+                f"{hours} hours for {project_name} are already scheduled "
+                f"{when}."
             ),
             rounds=0,
             references=tuple(
@@ -599,10 +620,7 @@ def _execute_schedule(
         lambda current, event_ids=event_ids: current.delete_events(event_ids),
     )
     return ControlResult(
-        reply=(
-            f"Scheduled {hours} hours for {project_name} next week, "
-            f"{distribution_label}."
-        ),
+        reply=f"Scheduled {hours} hours for {project_name} {when}.",
         rounds=0,
         changed=True,
         undo=undo,
@@ -613,6 +631,18 @@ def _execute_schedule(
     )
 
 
+_WEEKDAY_NUMBERS = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
+MAX_SINGLE_DAY_MINUTES = 16 * 60
+
+
 def _schedule_request(
     database: Database,
     message: str,
@@ -620,28 +650,43 @@ def _schedule_request(
     references: tuple[RecentReference, ...],
     now: datetime,
 ) -> dict[str, object] | None:
+    """Recognize an hours-of-work block for next week or one named day."""
     text = " ".join(message.strip().split())
-    if "next week" not in text.casefold():
-        return None
     hours_match = re.search(
         r"\b(\d{1,3}(?:\.\d+)?)\s*hours?\b", text, flags=re.IGNORECASE
     )
     if hours_match is None or not re.search(
-        r"\b(?:schedule|calendar|work|plan)\b", text, flags=re.IGNORECASE
+        r"\b(?:schedule|calendar|work|plan|block)\b", text, flags=re.IGNORECASE
     ):
         return None
     minutes = round(float(hours_match.group(1)) * 60)
     if minutes <= 0:
         return None
     today = now.date()
-    days_until_monday = (7 - today.weekday()) % 7
-    if days_until_monday == 0:
-        days_until_monday = 7
-    week_start = today + timedelta(days=days_until_monday)
+    span = "week"
+    if "next week" in text.casefold():
+        days_until_monday = (7 - today.weekday()) % 7 or 7
+        week_start = today + timedelta(days=days_until_monday)
+        week_end = week_start + timedelta(days=6)
+    else:
+        weekday_match = re.search(
+            r"\b(?:next\s+|on\s+|this\s+)?"
+            r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if weekday_match is None:
+            return None
+        target = _WEEKDAY_NUMBERS[weekday_match.group(1).casefold()]
+        offset = (target - today.weekday()) % 7 or 7
+        week_start = today + timedelta(days=offset)
+        week_end = week_start
+        span = "day_too_long" if minutes > MAX_SINGLE_DAY_MINUTES else "day"
     result: dict[str, object] = {
         "week_start": week_start.isoformat(),
-        "week_end": (week_start + timedelta(days=6)).isoformat(),
+        "week_end": week_end.isoformat(),
         "total_minutes": minutes,
+        "span": span,
         "constraints": [],
         "created_in_zone": now.isoformat(),
     }
@@ -855,7 +900,13 @@ def _missing_time_event_request(message: str) -> dict[str, object] | None:
         text,
         flags=re.IGNORECASE,
     )
-    if match is None or re.search(r"\bevery\b", text, flags=re.IGNORECASE):
+    # A duration ("6 hours") is a work block, not an appointment missing a
+    # start time; those are resolved by the schedule parser instead.
+    if (
+        match is None
+        or re.search(r"\bevery\b", text, flags=re.IGNORECASE)
+        or re.search(r"\b\d{1,3}(?:\.\d+)?\s*hours?\b", text, flags=re.IGNORECASE)
+    ):
         return None
     return {
         "title": match.group("title").strip(),
