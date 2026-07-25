@@ -35,12 +35,11 @@ class NotesPage(Gtk.Box):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         header.add_css_class("page-header")
         self.list_button = Gtk.Button(
-            icon_name="sidebar-show-symbolic",
-            tooltip_text="Show note list",
+            icon_name="view-list-bullet-symbolic",
+            tooltip_text="Show or hide the note list",
             valign=Gtk.Align.CENTER,
         )
         self.list_button.add_css_class("flat")
-        self.list_button.set_visible(False)
         self.list_button.connect("clicked", self._toggle_note_list)
         header.append(self.list_button)
         title_box = Gtk.Box(
@@ -104,7 +103,6 @@ class NotesPage(Gtk.Box):
         narrow.add_setter(self.split_view, "collapsed", True)
         narrow.add_setter(self.split_view, "pin-sidebar", False)
         narrow.add_setter(self.split_view, "show-sidebar", False)
-        narrow.add_setter(self.list_button, "visible", True)
         adaptive.add_breakpoint(narrow)
         self.append(adaptive)
         self.refresh_list()

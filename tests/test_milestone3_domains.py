@@ -217,7 +217,7 @@ def test_provider_settings_environment_precedence(
 
 
 def test_response_length_prompt_behavior() -> None:
-    assert "under 150 words" in chat_system_prompt("concise")
-    assert "under 400 words" in chat_system_prompt("normal")
-    assert "Expand when useful" in chat_system_prompt("detailed")
-    assert len(chat_system_prompt("normal")) < 420
+    assert "one to three short sentences" in chat_system_prompt("concise")
+    assert "only when the question needs it" in chat_system_prompt("normal")
+    assert "useful detail" in chat_system_prompt("detailed")
+    assert len(chat_system_prompt("normal")) < 1_400

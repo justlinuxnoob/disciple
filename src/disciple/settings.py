@@ -8,9 +8,16 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dataclasses import dataclass as _dataclass
+
 from disciple.credentials import CredentialStore, default_credential_store
 from disciple.db import Database
-from disciple.prompts import RESPONSE_LENGTHS
+from disciple.prompts import (
+    DEFAULT_CONVERSATION_STYLE,
+    DEFAULT_ORGANIZER_BEHAVIOR,
+    DEFAULT_PERSONAL_PREFERENCE,
+    RESPONSE_LENGTHS,
+)
 from disciple.provider import DEFAULT_BASE_URL, DEFAULT_MODEL, ProviderConfig
 
 
@@ -47,6 +54,47 @@ def save_settings(database: Database, settings: AppSettings) -> None:
     database.set_setting("appearance", settings.appearance)
 
 
+@_dataclass(frozen=True, slots=True)
+class PromptSections:
+    """User-editable assistant instructions with factory defaults."""
+
+    conversation_style: str = DEFAULT_CONVERSATION_STYLE
+    organizer_behavior: str = DEFAULT_ORGANIZER_BEHAVIOR
+    personal_preference: str = DEFAULT_PERSONAL_PREFERENCE
+
+
+_PROMPT_KEYS = {
+    "conversation_style": (
+        "prompt_conversation_style", DEFAULT_CONVERSATION_STYLE
+    ),
+    "organizer_behavior": (
+        "prompt_organizer_behavior", DEFAULT_ORGANIZER_BEHAVIOR
+    ),
+    "personal_preference": (
+        "prompt_personal_preference", DEFAULT_PERSONAL_PREFERENCE
+    ),
+}
+
+
+def load_prompt_sections(database: Database) -> PromptSections:
+    values: dict[str, str] = {}
+    for field, (key, default) in _PROMPT_KEYS.items():
+        stored = database.get_setting(key)
+        if stored is None or (field != "personal_preference" and not stored.strip()):
+            stored = default
+        values[field] = stored
+    return PromptSections(**values)
+
+
+def save_prompt_sections(database: Database, sections: PromptSections) -> None:
+    if not sections.conversation_style.strip():
+        raise ValueError("Conversation style cannot be empty.")
+    if not sections.organizer_behavior.strip():
+        raise ValueError("Organizer behavior cannot be empty.")
+    for field, (key, _default) in _PROMPT_KEYS.items():
+        database.set_setting(key, getattr(sections, field))
+
+
 def load_discovered_models(database: Database) -> list[str]:
     """Return model IDs from the last user-requested discovery."""
     raw = database.get_setting("llm_discovered_models", "[]") or "[]"
@@ -63,6 +111,31 @@ def save_discovered_models(database: Database, models: list[str]) -> None:
         "llm_discovered_models",
         json.dumps(_clean_model_ids(models), separators=(",", ":")),
     )
+
+
+_NON_CHAT_MODEL_MARKERS = (
+    "whisper",
+    "orpheus",
+    "tts",
+    "audio",
+    "speech",
+    "guard",
+    "embed",
+    "moderation",
+    "rerank",
+    "transcri",
+)
+
+
+def chat_capable_models(models: list[str]) -> list[str]:
+    """Drop discovered models that cannot serve text chat requests."""
+    return [
+        model
+        for model in models
+        if not any(
+            marker in model.lower() for marker in _NON_CHAT_MODEL_MARKERS
+        )
+    ]
 
 
 def _clean_model_ids(values: object) -> list[str]:

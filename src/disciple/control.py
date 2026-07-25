@@ -21,17 +21,18 @@ from disciple.db import CalendarEvent, Database, Habit, Note, Project
 from disciple.provider import LLMProvider
 from disciple.references import RecentReference
 from disciple.routing import ACTION, route_message
-from disciple.prompts import response_length_instruction
-from disciple.settings import configured_timezone_name, load_settings
+from disciple.prompts import control_system_prompt
+from disciple.settings import (
+    configured_timezone_name,
+    load_prompt_sections,
+    load_settings,
+)
 from disciple.undo import UndoAction
 
 
-CONTROL_SYSTEM_PROMPT = (
-    "Convert the user's explicit Disciple request into exactly one available "
-    "action. Return JSON only in the form "
-    '{"tool":"action_name","arguments":{}}. Never invent record IDs. '
-    "Keep date phrases in the user's words; Disciple resolves them locally."
-)
+# The control prompt is composed in prompts.control_system_prompt: a
+# fixed JSON/safety core plus the user-editable organizer-behavior
+# section from Settings.
 
 ACTION_SCHEMAS: dict[str, dict[str, dict[str, str]]] = {
     "get_today": {"required": {}, "optional": {}},
@@ -1389,8 +1390,7 @@ class ControlController:
             current = current.astimezone(zone)
         context = ContextBuilder(self.database).build(user_message)
         system = (
-            f"{CONTROL_SYSTEM_PROMPT}\n"
-            f"{response_length_instruction(load_settings(self.database).response_length)}\n"
+            f"{control_system_prompt(behavior=load_prompt_sections(self.database).organizer_behavior)}\n"
             f"Local date/time: {current.isoformat(timespec='minutes')}; "
             f"timezone: {getattr(zone, 'key', str(zone))}.\n"
             f"{action_definitions_text(allowed_tools)}"

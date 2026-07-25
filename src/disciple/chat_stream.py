@@ -20,6 +20,33 @@ class StreamResult:
     error: str | None = None
 
 
+def bounded_history(
+    messages: list[dict[str, str]],
+    *,
+    max_messages: int = 24,
+    max_message_chars: int = 4_000,
+    max_total_chars: int = 16_000,
+) -> list[dict[str, str]]:
+    """Cap the conversation payload so long chats stay cheap to resend.
+
+    Keeps the newest messages, truncates oversized ones, and enforces a
+    total character budget. Stored history is never modified.
+    """
+    recent = messages[-max_messages:]
+    result: list[dict[str, str]] = []
+    total = 0
+    for message in reversed(recent):
+        content = message.get("content", "")
+        if len(content) > max_message_chars:
+            content = content[:max_message_chars].rstrip() + "…"
+        if total + len(content) > max_total_chars and result:
+            break
+        total += len(content)
+        result.append({"role": message.get("role", ""), "content": content})
+    result.reverse()
+    return result
+
+
 def stream_chat_response(
     provider: LLMProvider,
     messages: list[dict[str, str]],

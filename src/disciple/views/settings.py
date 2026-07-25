@@ -32,13 +32,21 @@ from disciple.provider import (
     connection_status_message,
 )
 from disciple.prompts import RESPONSE_LENGTHS
+from disciple.prompts import (
+    DEFAULT_CONVERSATION_STYLE,
+    DEFAULT_ORGANIZER_BEHAVIOR,
+    DEFAULT_PERSONAL_PREFERENCE,
+)
 from disciple.settings import (
     AppSettings,
+    PromptSections,
     load_discovered_models,
+    load_prompt_sections,
     load_settings,
     provider_config,
     provider_config_for_settings,
     save_discovered_models,
+    save_prompt_sections,
     save_settings,
     validate_settings,
 )
@@ -163,6 +171,26 @@ class SettingsPage(Gtk.Box):
         save_preferences.connect("clicked", self._save_preferences)
         preferences.append(save_preferences)
         content.append(preferences)
+
+        instructions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
+        instructions.add_css_class("card")
+        instructions.append(self._heading("Assistant instructions"))
+        instructions_copy = Gtk.Label(
+            label=(
+                "Adjust how the assistant talks and how organizer requests "
+                "are phrased to the model. Core safety rules stay fixed."
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        instructions_copy.add_css_class("muted")
+        instructions.append(instructions_copy)
+        edit_instructions = Gtk.Button(
+            label="Edit instructions", halign=Gtk.Align.START
+        )
+        edit_instructions.connect("clicked", self._open_prompt_editor)
+        instructions.append(edit_instructions)
+        content.append(instructions)
 
         backup = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
         backup.add_css_class("card")
@@ -655,6 +683,18 @@ class SettingsPage(Gtk.Box):
         )
         return GLib.SOURCE_REMOVE
 
+    def _open_prompt_editor(self, _button: Gtk.Button) -> None:
+        PromptEditorDialog(
+            parent=self.get_root(),
+            sections=load_prompt_sections(self.database),
+            on_save=self._save_prompt_sections,
+        ).present_dialog()
+
+    def _save_prompt_sections(self, sections: PromptSections) -> None:
+        save_prompt_sections(self.database, sections)
+        self._show_status("Assistant instructions saved.")
+        self.on_settings_changed()
+
     def _show_status(self, message: str, error: bool = False) -> bool:
         self.status.set_label(message)
         self.status.set_visible(True)
@@ -662,3 +702,214 @@ class SettingsPage(Gtk.Box):
         self.status.remove_css_class("context-options")
         self.status.add_css_class("error-label" if error else "context-options")
         return GLib.SOURCE_REMOVE
+
+
+class PromptEditorDialog(Adw.Dialog):
+    """Native editor for the three user-editable assistant instructions."""
+
+    _SECTIONS = (
+        (
+            "conversation_style",
+            "Conversation style",
+            "How the assistant talks in ordinary conversation.",
+            DEFAULT_CONVERSATION_STYLE,
+            "",
+        ),
+        (
+            "organizer_behavior",
+            "Organizer behavior",
+            "Guidance sent with organizer requests such as creating notes "
+            "or events.",
+            DEFAULT_ORGANIZER_BEHAVIOR,
+            "Changing this can reduce how reliably organizer actions work.",
+        ),
+        (
+            "personal_preference",
+            "Personal response preference",
+            "Optional extra instruction in your own words, for example "
+            "“keep answers very short”.",
+            DEFAULT_PERSONAL_PREFERENCE,
+            "",
+        ),
+    )
+
+    def __init__(
+        self,
+        *,
+        parent: Gtk.Widget,
+        sections: PromptSections,
+        on_save: Callable[[PromptSections], None],
+    ) -> None:
+        super().__init__()
+        self.parent_window = parent
+        self.on_save = on_save
+        self.initial = sections
+        self.set_title("Assistant instructions")
+        self.set_content_width(560)
+        self.set_content_height(640)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda _b: self.close())
+        header.pack_start(cancel)
+        save = Gtk.Button(label="Save")
+        save.add_css_class("suggested-action")
+        save.connect("clicked", self._save)
+        header.pack_end(save)
+        toolbar.add_top_bar(header)
+
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        form.set_margin_start(20)
+        form.set_margin_end(20)
+        form.set_margin_top(16)
+        form.set_margin_bottom(20)
+        intro = Gtk.Label(
+            label=(
+                "These instructions shape tone and behavior for future "
+                "requests. Core safety rules, confirmations, and Undo are "
+                "fixed in the application and cannot be changed here. "
+                "Saved locally with your settings; they are included in "
+                "JSON backups."
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        intro.add_css_class("muted")
+        form.append(intro)
+
+        self.views: dict[str, Gtk.TextView] = {}
+        for field, title, description, default, warning in self._SECTIONS:
+            form.append(
+                self._section(
+                    field,
+                    title,
+                    description,
+                    getattr(sections, field),
+                    default,
+                    warning,
+                )
+            )
+
+        restore_all = Gtk.Button(
+            label="Restore all defaults", halign=Gtk.Align.START
+        )
+        restore_all.connect("clicked", self._restore_all)
+        form.append(restore_all)
+        self.error = Gtk.Label(xalign=0, wrap=True)
+        self.error.add_css_class("error-label")
+        self.error.set_visible(False)
+        form.append(self.error)
+        scroll.set_child(form)
+        toolbar.set_content(scroll)
+        self.set_child(toolbar)
+        self.connect("close-attempt", self._on_close_attempt)
+
+    def present_dialog(self) -> None:
+        super().present(self.parent_window)
+
+    def _section(
+        self,
+        field: str,
+        title: str,
+        description: str,
+        value: str,
+        default: str,
+        warning: str,
+    ) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        heading_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        heading = Gtk.Label(label=title, xalign=0, hexpand=True)
+        heading.add_css_class("item-title")
+        heading_row.append(heading)
+        restore = Gtk.Button(label="Restore default")
+        restore.add_css_class("flat")
+        restore.connect(
+            "clicked",
+            lambda _b, field=field, default=default: self._set_text(
+                field, default
+            ),
+        )
+        heading_row.append(restore)
+        box.append(heading_row)
+        copy = Gtk.Label(label=description, xalign=0, wrap=True)
+        copy.add_css_class("muted")
+        box.append(copy)
+        if warning:
+            caution = Gtk.Label(label=warning, xalign=0, wrap=True)
+            caution.add_css_class("context-options")
+            box.append(caution)
+        view = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            top_margin=8,
+            bottom_margin=8,
+            left_margin=10,
+            right_margin=10,
+        )
+        view.get_buffer().set_text(value)
+        view_scroll = Gtk.ScrolledWindow(min_content_height=88)
+        view_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        view_scroll.add_css_class("editor-field")
+        view_scroll.set_child(view)
+        box.append(view_scroll)
+        self.views[field] = view
+        return box
+
+    def _set_text(self, field: str, value: str) -> None:
+        self.views[field].get_buffer().set_text(value)
+
+    def _restore_all(self, _button: Gtk.Button) -> None:
+        for field, _title, _description, default, _warning in self._SECTIONS:
+            self._set_text(field, default)
+
+    def _text(self, field: str) -> str:
+        buffer = self.views[field].get_buffer()
+        return buffer.get_text(
+            buffer.get_start_iter(), buffer.get_end_iter(), True
+        )
+
+    def _current_sections(self) -> PromptSections:
+        return PromptSections(
+            conversation_style=self._text("conversation_style"),
+            organizer_behavior=self._text("organizer_behavior"),
+            personal_preference=self._text("personal_preference"),
+        )
+
+    @property
+    def _dirty(self) -> bool:
+        return self._current_sections() != self.initial
+
+    def _save(self, _button: Gtk.Button) -> None:
+        sections = self._current_sections()
+        try:
+            self.on_save(sections)
+        except ValueError as exc:
+            self.error.set_label(str(exc))
+            self.error.set_visible(True)
+            return
+        self.initial = sections
+        self.force_close()
+
+    def _on_close_attempt(self, _dialog: Adw.Dialog) -> None:
+        if not self._dirty:
+            self.force_close()
+            return
+        confirm = Adw.AlertDialog(
+            heading="Discard changes?",
+            body="Your edited assistant instructions have not been saved.",
+        )
+        confirm.add_response("keep", "Keep editing")
+        confirm.add_response("discard", "Discard")
+        confirm.set_default_response("keep")
+        confirm.set_close_response("keep")
+        confirm.set_response_appearance(
+            "discard", Adw.ResponseAppearance.DESTRUCTIVE
+        )
+
+        def finish(source: Adw.AlertDialog, result: object) -> None:
+            if source.choose_finish(result) == "discard":
+                self.force_close()
+
+        confirm.choose(self.parent_window, None, finish)

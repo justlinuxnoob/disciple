@@ -10,9 +10,27 @@ window,
 }
 
 .brand {
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 700;
   color: @disciple_text;
+}
+
+headerbar {
+  background: @disciple_bg;
+  box-shadow: none;
+  min-height: 44px;
+}
+
+.sidebar headerbar {
+  background: @disciple_sidebar;
+}
+
+.model-list row {
+  border-radius: 8px;
+}
+
+.model-list row:hover {
+  background: @disciple_accent_soft;
 }
 
 .brand-icon {
@@ -50,11 +68,11 @@ window,
 }
 
 .page-header {
-  padding: 28px 32px 20px;
+  padding: 14px 28px 10px;
 }
 
 .page-title {
-  font-size: 30px;
+  font-size: 23px;
   font-weight: 700;
   color: @disciple_text;
 }

@@ -140,9 +140,8 @@ def test_unambiguous_today_read_needs_no_provider() -> None:
     database.close()
 
 
-def test_control_prompt_remains_short_and_uses_preference() -> None:
+def test_control_prompt_remains_short_and_action_bound() -> None:
     database = Database(":memory:")
-    database.set_setting("response_length", "detailed")
 
     class CapturingProvider(FakeProvider):
         def control(self, messages):
@@ -152,6 +151,11 @@ def test_control_prompt_remains_short_and_uses_preference() -> None:
     capturing = CapturingProvider([action("list_habits")])
     ControlController(database, capturing).run("List habits.", now=NOW)
     prompt = capturing.messages[0]["content"]
-    assert "Expand when useful." in prompt
+    # The instruction text (before the action schema listing) stays compact
+    # and free of agent framing; the schema itself is bounded by the route's
+    # allowlist.
+    instructions = prompt.split("Available actions")[0]
+    assert len(instructions) < 500
+    assert "never claim an action succeeded" in prompt.lower()
     assert "execute_command" not in prompt
     database.close()

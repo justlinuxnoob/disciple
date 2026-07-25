@@ -333,7 +333,7 @@ def test_explicit_context_is_visible_and_disabled_context_is_not_in_prompt() -> 
 def test_inferred_context_instruction_asks_before_saving() -> None:
     prompt = chat_system_prompt("normal")
     assert "Should I remember that for future conversations?" in prompt
-    assert "Never store" in prompt
+    assert "never store anything" in prompt.lower()
 
 
 def test_month_grid_and_selected_day_agenda_use_local_event_dates() -> None:

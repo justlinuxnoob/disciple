@@ -4,7 +4,7 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk
 
 from disciple.db import Database
 from disciple.credentials import CredentialStore
@@ -21,12 +21,12 @@ from disciple.views.today import TodayPage
 
 class DiscipleWindow(Adw.ApplicationWindow):
     PAGE_DEFINITIONS = (
-        ("today", "Today", "view-calendar-day-symbolic"),
+        ("today", "Today", "task-due-symbolic"),
         ("calendar", "Calendar", "x-office-calendar-symbolic"),
         ("habits", "Habits", "object-select-symbolic"),
         ("projects", "Projects", "folder-symbolic"),
         ("notes", "Notes", "document-edit-symbolic"),
-        ("chat", "Chat", "user-available-symbolic"),
+        ("chat", "Chat", "chat-message-new-symbolic"),
         ("settings", "Settings", "emblem-system-symbolic"),
     )
 
@@ -37,13 +37,7 @@ class DiscipleWindow(Adw.ApplicationWindow):
         self.undo_manager = UndoManager(database)
         self.set_title("Disciple")
         self.set_default_size(1080, 720)
-        self.set_size_request(760, 540)
-
-        self.toast_overlay = Adw.ToastOverlay()
-        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self.toast_overlay.set_child(root)
-        self.set_content(self.toast_overlay)
-        root.append(self._build_sidebar())
+        self.set_size_request(640, 480)
 
         self.stack = Gtk.Stack(
             hexpand=True,
@@ -93,8 +87,63 @@ class DiscipleWindow(Adw.ApplicationWindow):
         self.stack.add_named(self.notes_page, "notes")
         self.stack.add_named(self.chat_page, "chat")
         self.stack.add_named(self.settings_page, "settings")
-        self.stack.set_visible_child_name("today")
-        root.append(self.stack)
+
+        content_header = Adw.HeaderBar()
+        content_header.set_title_widget(Adw.WindowTitle(title="", subtitle=""))
+        self.sidebar_toggle = Gtk.ToggleButton(
+            icon_name="sidebar-show-symbolic",
+            tooltip_text="Show or hide navigation (F9)",
+        )
+        content_header.pack_start(self.sidebar_toggle)
+        content_view = Adw.ToolbarView()
+        content_view.add_top_bar(content_header)
+        content_view.set_content(self.stack)
+
+        sidebar_header = Adw.HeaderBar()
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        brand_icon = Gtk.Image.new_from_icon_name("weather-clear-symbolic")
+        brand_icon.add_css_class("brand-icon")
+        brand.append(brand_icon)
+        brand_name = Gtk.Label(label="Disciple")
+        brand_name.add_css_class("brand")
+        brand.append(brand_name)
+        sidebar_header.set_title_widget(brand)
+        sidebar_view = Adw.ToolbarView()
+        sidebar_view.add_top_bar(sidebar_header)
+        sidebar_view.set_content(self._build_navigation())
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        sidebar_box.add_css_class("sidebar")
+        sidebar_box.append(sidebar_view)
+        sidebar_view.set_vexpand(True)
+
+        self.split_view = Adw.OverlaySplitView(
+            sidebar=sidebar_box,
+            content=content_view,
+        )
+        self.split_view.set_min_sidebar_width(196)
+        self.split_view.set_max_sidebar_width(230)
+        self.split_view.set_sidebar_width_fraction(0.2)
+        self.split_view.bind_property(
+            "show-sidebar",
+            self.sidebar_toggle,
+            "active",
+            GObject.BindingFlags.BIDIRECTIONAL
+            | GObject.BindingFlags.SYNC_CREATE,
+        )
+        self.split_view.set_show_sidebar(
+            (self.database.get_setting("sidebar_visible", "1") or "1") == "1"
+        )
+        self.sidebar_toggle.connect("toggled", self._on_sidebar_toggled)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        self.toast_overlay.set_child(self.split_view)
+        self.set_content(self.toast_overlay)
+
+        narrow = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse("max-width: 900sp")
+        )
+        narrow.add_setter(self.split_view, "collapsed", True)
+        self.add_breakpoint(narrow)
 
         first_row = self.navigation.get_row_at_index(0)
         if first_row is not None:
@@ -104,6 +153,14 @@ class DiscipleWindow(Adw.ApplicationWindow):
         keys.connect("key-pressed", self._on_window_key_pressed)
         self.add_controller(keys)
 
+    def _on_sidebar_toggled(self, button: Gtk.ToggleButton) -> None:
+        if not self.split_view.get_collapsed():
+            self.database.set_setting(
+                "sidebar_visible", "1" if button.get_active() else "0"
+            )
+        if not button.get_active():
+            self.stack.get_visible_child().grab_focus()
+
     def _on_window_key_pressed(
         self,
         _controller: Gtk.EventControllerKey,
@@ -111,6 +168,17 @@ class DiscipleWindow(Adw.ApplicationWindow):
         _keycode: int,
         state: Gdk.ModifierType,
     ) -> bool:
+        if keyval == Gdk.KEY_F9:
+            self.split_view.set_show_sidebar(
+                not self.split_view.get_show_sidebar()
+            )
+            return True
+        if keyval == Gdk.KEY_F11:
+            if self.is_fullscreen():
+                self.unfullscreen()
+            else:
+                self.fullscreen()
+            return True
         key = Gdk.keyval_name(keyval) or ""
         action = page_shortcut(
             key,
@@ -135,59 +203,41 @@ class DiscipleWindow(Adw.ApplicationWindow):
             return True
         return False
 
-    def _build_sidebar(self) -> Gtk.Widget:
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        sidebar.add_css_class("sidebar")
-        sidebar.set_size_request(214, -1)
-
-        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        brand.set_margin_start(18)
-        brand.set_margin_end(18)
-        brand.set_margin_top(20)
-        icon = Gtk.Image.new_from_icon_name("weather-clear-symbolic")
-        icon.set_pixel_size(22)
-        icon.add_css_class("brand-icon")
-        brand.append(icon)
-        name = Gtk.Label(label="Disciple", xalign=0)
-        name.add_css_class("brand")
-        brand.append(name)
-        sidebar.append(brand)
-
+    def _build_navigation(self) -> Gtk.Widget:
+        wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.navigation = Gtk.ListBox(
             selection_mode=Gtk.SelectionMode.SINGLE,
             activate_on_single_click=True,
         )
         self.navigation.add_css_class("navigation")
-        self.navigation.set_margin_start(10)
-        self.navigation.set_margin_end(10)
+        self.navigation.set_margin_start(8)
+        self.navigation.set_margin_end(8)
+        self.navigation.set_margin_top(6)
         self.navigation.connect("row-selected", self._on_page_selected)
         for page_name, label, icon_name in self.PAGE_DEFINITIONS:
             row = Gtk.ListBoxRow()
             row.page_name = page_name
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
             content.set_margin_start(10)
             content.set_margin_end(10)
-            content.set_margin_top(9)
-            content.set_margin_bottom(9)
+            content.set_margin_top(8)
+            content.set_margin_bottom(8)
             content.append(Gtk.Image.new_from_icon_name(icon_name))
             text = Gtk.Label(label=label, xalign=0, hexpand=True)
             content.append(text)
             row.set_child(content)
             self.navigation.append(row)
-        sidebar.append(self.navigation)
+        wrapper.append(self.navigation)
 
         spacer = Gtk.Box(vexpand=True)
-        sidebar.append(spacer)
-        local = Gtk.Label(
-            label="Local data · No account",
-            xalign=0,
-        )
-        local.set_margin_start(20)
-        local.set_margin_end(20)
-        local.set_margin_bottom(18)
+        wrapper.append(spacer)
+        local = Gtk.Label(label="Local data · No account", xalign=0)
+        local.set_margin_start(18)
+        local.set_margin_end(18)
+        local.set_margin_bottom(14)
         local.add_css_class("sidebar-footnote")
-        sidebar.append(local)
-        return sidebar
+        wrapper.append(local)
+        return wrapper
 
     def _on_page_selected(
         self, _list_box: Gtk.ListBox, row: Gtk.ListBoxRow | None
@@ -195,6 +245,8 @@ class DiscipleWindow(Adw.ApplicationWindow):
         if row is None or not hasattr(self, "stack"):
             return
         self.stack.set_visible_child_name(row.page_name)
+        if self.split_view.get_collapsed():
+            self.split_view.set_show_sidebar(False)
         if row.page_name == "today":
             self.today_page.refresh()
         elif row.page_name == "calendar":
