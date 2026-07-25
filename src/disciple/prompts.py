@@ -133,18 +133,92 @@ def clarification_system_prompt(*, known_arguments: str = "") -> str:
     return CLARIFICATION_SAFETY_CORE + suffix
 
 
-def safe_chat_output(value: str) -> str:
-    """Block uncommitted success and false local-capability refusals."""
+_SUCCESS_VERBS = (
+    r"creat(?:ed|ing)|added|sav(?:ed|ing)|schedul(?:ed|ing)|updated|changed|"
+    r"removed|deleted|archived|restored|remembered|logged|noted|set\s+up"
+)
+_ORGANIZER_NOUNS = (
+    r"notes?|habits?|projects?|events?|appointments?|calendar|context|"
+    r"memor(?:y|ies)|preference|reminders?|tasks?|entry|entries|schedule"
+)
+# Markdown emphasis and smart quotes must not let a claim slip past.
+_DECORATION = re.compile(r"[*_`~]+")
+
+_CLAIM_PATTERNS = (
+    # Passive or copular: "has been created", "was added", "is now scheduled".
+    re.compile(
+        rf"\b(?:has|have|had|was|were|is|are|'s|s)\s+(?:been\s+|now\s+)*"
+        rf"(?:{_SUCCESS_VERBS})\b",
+        re.IGNORECASE,
+    ),
+    # First person active: "I've created", "I added it", "I'll remember".
+    re.compile(
+        rf"\bi\s*(?:'ve|'ll|have|will|just|already)?\s*"
+        rf"(?:{_SUCCESS_VERBS}|remember)\b",
+        re.IGNORECASE,
+    ),
+    # Bare confirmation openers: "Created your habit", "Done — added it".
+    re.compile(
+        rf"(?:^|[.!?]\s+|—\s*|-\s+)(?:{_SUCCESS_VERBS})\b",
+        re.IGNORECASE,
+    ),
+)
+# Phrasings that are organizer claims on their own, with no object needed.
+_UNCONDITIONAL_CLAIMS = (
+    re.compile(r"\bi(?:'ll| will)\s+remember\b", re.IGNORECASE),
+    re.compile(
+        r"\bmark(?:ed|ing)?\s+(?:(?:it|that|this|them|as)\s+)*"
+        r"(?:complete|completed|done)\b",
+        re.IGNORECASE,
+    ),
+)
+# A claim only counts as an organizer claim when it refers to a record.
+_CLAIM_OBJECT = re.compile(
+    rf"\b(?:{_ORGANIZER_NOUNS})\b|\b(?:it|that|this|them|those)\b|[\"“][^\"”]+[\"”]",
+    re.IGNORECASE,
+)
+
+UNVERIFIED_SUCCESS_REPLY = "I didn’t make that change. Nothing was saved."
+
+
+def claims_committed_change(value: str) -> bool:
+    """Return whether text asserts that organizer data was changed.
+
+    Deliberately broad: passive voice, contractions, Markdown emphasis, and
+    quoted record names all count. A claim must also reference a record or a
+    pronoun standing in for one, so ordinary advice is not caught.
+    """
+    text = _DECORATION.sub("", " ".join(value.split()))
+    if not text:
+        return False
+    if any(pattern.search(text) for pattern in _UNCONDITIONAL_CLAIMS):
+        return True
+    for pattern in _CLAIM_PATTERNS:
+        match = pattern.search(text)
+        if match is None:
+            continue
+        # Look at the sentence containing the claim for its object.
+        start = max(
+            text.rfind(".", 0, match.start()),
+            text.rfind("!", 0, match.start()),
+            text.rfind("?", 0, match.start()),
+        )
+        sentence = text[start + 1 :]
+        if _CLAIM_OBJECT.search(sentence):
+            return True
+    return False
+
+
+def safe_chat_output(value: str, *, committed_action: bool = False) -> str:
+    """Block uncommitted success and false local-capability refusals.
+
+    ``committed_action`` must be True only when this turn produced a real
+    committed application result. Normal conversation cannot write, so a
+    success claim there is always replaced rather than shown.
+    """
     text = value.strip()
-    false_success = re.search(
-        r"(?:^|[.!?]\s+)(?:(?:remembered that)\b|"
-        r"(?:i(?:'ll| will)\s+remember)\b|"
-        r"(?:i(?:'ve| have)?\s+)?"
-        r"(?:created|saved|added|scheduled|remembered|updated|deleted|"
-        r"archived|marked)\b.*\b(?:note|habit|project|event|calendar|"
-        r"context|preference)\b)",
-        text,
-        flags=re.IGNORECASE,
+    false_success = (
+        not committed_action and claims_committed_change(text)
     )
     false_refusal = re.search(
         r"\b(?:i|disciple)\s+(?:cannot|can't|do(?:es)? not have "
@@ -155,10 +229,7 @@ def safe_chat_output(value: str) -> str:
         flags=re.IGNORECASE,
     )
     if false_success:
-        return (
-            "No organizer change was committed by that response. "
-            "Please state the change you want in Disciple."
-        )
+        return UNVERIFIED_SUCCESS_REPLY
     if false_refusal:
         return (
             "Disciple can manage its own notes, projects, habits, calendar, "

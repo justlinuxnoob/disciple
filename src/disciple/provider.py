@@ -59,7 +59,16 @@ def friendly_provider_message(error: ProviderError) -> str:
         "response": (
             "The model returned an unusable response. Try again."
         ),
-    }.get(error.kind, f"The AI request failed: {error}")
+        "tool_unsupported": (
+            "That model could not follow Disciple's action format. "
+            "Try again, or choose another model in Settings."
+        ),
+        # Never surface raw provider or tool-plumbing detail to the user.
+        "provider": (
+            "The AI provider rejected the request. Try again, or choose "
+            "another model in Settings."
+        ),
+    }.get(error.kind, "The AI request failed. Try again.")
 
 
 def connection_status_message(error: ProviderError | None = None) -> str:
@@ -214,15 +223,26 @@ class OpenAICompatibleProvider:
         messages: list[dict[str, str]],
         tools: list[dict[str, object]],
     ) -> str:
-        """Return one native tool call normalized to Control JSON."""
+        """Return one native tool call normalized to Control JSON.
+
+        A model that answers with its own reasoning channel instead of a
+        listed tool makes the provider reject the request. That is a
+        structural incompatibility, not a transient failure, so it falls back
+        to plain text mode exactly once rather than failing the action.
+        """
         if not self.supports_native_tools:
             return self.control(messages)
-        return self._complete(
-            messages,
-            tools=tools,
-            tool_choice="required",
-            temperature=0,
-        )
+        try:
+            return self._complete(
+                messages,
+                tools=tools,
+                tool_choice="required",
+                temperature=0,
+            )
+        except ProviderError as exc:
+            if exc.kind != "tool_unsupported":
+                raise
+            return self.control(messages)
 
     def stream_chat(
         self,
@@ -514,13 +534,22 @@ class OpenAICompatibleProvider:
         except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
             pass
         message = detail or exc.reason or "The provider rejected the request."
+        lowered = message.lower()
         if exc.code in {401, 403}:
             kind = "authentication"
         elif exc.code == 429:
             kind = "rate_limit"
         elif exc.code >= 500:
             kind = "server"
-        elif exc.code in {400, 404, 422} and "model" in message.lower():
+        elif exc.code == 400 and (
+            "tool call validation" in lowered
+            or "not in request.tools" in lowered
+            or "tool_choice" in lowered
+        ):
+            # Some models answer a tools request with their own reasoning
+            # channel, which the provider rejects. Recoverable in text mode.
+            kind = "tool_unsupported"
+        elif exc.code in {400, 404, 422} and "model" in lowered:
             kind = "model"
         else:
             kind = "provider"

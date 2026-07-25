@@ -2,7 +2,7 @@
 %global pysitelib %(python3 -c "import sysconfig; print(sysconfig.get_path('purelib', vars={'base': '/usr', 'platbase': '/usr'}))")
 
 Name:           disciple
-Version:        1.1.3
+Version:        1.1.4
 Release:        1%{?dist}
 Summary:        Calm, local-first personal organizer for Linux
 License:        GPL-3.0-or-later
@@ -71,6 +71,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 
 %changelog
+* Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.4-1
+- Proposed actions become real actions on plain acceptance; stronger
+  false-success guard; automatic memory for clear stable preferences.
+
 * Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.3-1
 - AI reliability: local memory/yes-continuations, statement-form projects,
   exact bounded calendar schedules with grouped undo, restored streaming.

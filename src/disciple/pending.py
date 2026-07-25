@@ -28,6 +28,9 @@ PENDING_INTENT_TYPES = frozenset(
         "schedule_distribution",
         "destructive_confirmation",
         "retry_action",
+        # An action Disciple proposed itself in conversation, kept with
+        # validated arguments so plain acceptance can execute it locally.
+        "proposed_action",
     }
 )
 
@@ -42,6 +45,10 @@ class PendingState:
     created_at: datetime
     expires_at: datetime
     session_id: int
+    # Set for a proposed action: the fields still needed before it can run,
+    # and the assistant message that made the proposal.
+    missing_fields: tuple[str, ...] = ()
+    source_message: str = ""
 
     def __post_init__(self) -> None:
         if self.intent_type not in PENDING_INTENT_TYPES:
@@ -64,6 +71,8 @@ def new_pending(
     now: datetime,
     referenced_record_ids: dict[str, tuple[int, ...]] | None = None,
     ttl: timedelta = DEFAULT_TTL,
+    missing_fields: tuple[str, ...] = (),
+    source_message: str = "",
 ) -> PendingState:
     current = _aware(now)
     return PendingState(
@@ -75,6 +84,8 @@ def new_pending(
         created_at=current,
         expires_at=current + ttl,
         session_id=session_id,
+        missing_fields=tuple(missing_fields),
+        source_message=source_message,
     )
 
 
@@ -165,6 +176,8 @@ def _encode_state(state: PendingState) -> dict[str, Any]:
         "created_at": state.created_at.isoformat(),
         "expires_at": state.expires_at.isoformat(),
         "session_id": state.session_id,
+        "missing_fields": list(state.missing_fields),
+        "source_message": state.source_message,
     }
 
 
@@ -184,6 +197,10 @@ def _decode_state(value: dict[str, Any]) -> PendingState:
         created_at=datetime.fromisoformat(value["created_at"]),
         expires_at=datetime.fromisoformat(value["expires_at"]),
         session_id=int(value["session_id"]),
+        missing_fields=tuple(
+            str(item) for item in value.get("missing_fields", ())
+        ),
+        source_message=str(value.get("source_message", "")),
     )
 
 

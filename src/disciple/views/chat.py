@@ -58,6 +58,7 @@ from disciple.local_intents import (
     RetryAction,
     handle_local_intent,
     project_candidate_from_chat,
+    proposal_candidate_from_chat,
     remember_candidate_from_chat,
     save_action_confirmation,
     save_rate_limited_intent,
@@ -830,7 +831,12 @@ class ChatPage(Gtk.Box):
             generation, 0
         )
         if result.text:
-            result = replace(result, text=safe_chat_output(result.text))
+            # Normal conversation never commits a change, so an action-like
+            # success claim here is always unverified.
+            result = replace(
+                result,
+                text=safe_chat_output(result.text, committed_action=False),
+            )
             self._stream_text = result.text
             if self._stream_label is not None:
                 self._stream_label.set_label(readable_markdown(result.text))
@@ -848,6 +854,14 @@ class ChatPage(Gtk.Box):
                 self.database,
                 session_id,
                 user_message,
+                result.text,
+                now=datetime.now(zone),
+            )
+            # Keep any concrete action Disciple just proposed, so plain
+            # acceptance executes it instead of the model narrating success.
+            proposal_candidate_from_chat(
+                self.database,
+                session_id,
                 result.text,
                 now=datetime.now(zone),
             )

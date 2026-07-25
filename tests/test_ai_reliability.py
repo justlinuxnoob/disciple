@@ -268,14 +268,8 @@ def test_calendar_request_never_falls_back_to_note_on_weak_output() -> None:
 @pytest.mark.parametrize(
     ("unsafe", "expected"),
     [
-        (
-            "Created project NEO.",
-            "No organizer change was committed by that response.",
-        ),
-        (
-            "I'll remember that you like chocolate.",
-            "No organizer change was committed by that response.",
-        ),
+        ("Created project NEO.", "I didn’t make that change."),
+        ("I'll remember that you like chocolate.", "I didn’t make that change."),
         (
             "I do not have permission to create projects.",
             "Disciple can manage its own notes, projects, habits, calendar",

@@ -8,7 +8,7 @@ uncertain requests continue through the validated action controller.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
@@ -27,6 +27,14 @@ from disciple.pending import (
     load_pending,
     new_pending,
     save_pending,
+)
+from disciple.proposals import (
+    ProposedAction,
+    apply_modification,
+    durable_preference,
+    extract_proposal,
+    is_acceptance,
+    is_rejection,
 )
 from disciple.references import RecentReference, load_reference_snapshot
 from disciple.undo import UndoAction
@@ -83,6 +91,11 @@ def handle_local_intent(
     memory = _explicit_memory_body(message)
     if memory is not None:
         return _remember(database, memory, now=now)
+
+    # A clearly durable, non-sensitive preference is saved without asking.
+    preference = durable_preference(message)
+    if preference is not None:
+        return _remember(database, preference, now=now, proactive=True)
 
     project_values = _project_request(message)
     if project_values is not None:
@@ -227,6 +240,41 @@ def remember_candidate_from_chat(
     return save_pending(database, state)
 
 
+def proposal_candidate_from_chat(
+    database: Database,
+    session_id: int,
+    assistant_message: str,
+    *,
+    now: datetime,
+) -> PendingState | None:
+    """Persist an action Disciple proposed itself so acceptance can run it.
+
+    Conversation cannot write, so the proposal is stored with validated
+    arguments. A later "ok lets set it" executes the real action locally
+    instead of letting the model narrate a change that never happened.
+    """
+    proposal = extract_proposal(assistant_message)
+    if proposal is None:
+        return None
+    state = new_pending(
+        "proposed_action",
+        {
+            "tool": proposal.tool,
+            "arguments": proposal.arguments,
+            "question": proposal.question,
+        },
+        missing_field=proposal.missing_fields[0]
+        if proposal.missing_fields
+        else "confirmation",
+        requested_decision="accept_or_reject",
+        session_id=session_id,
+        now=now,
+        missing_fields=proposal.missing_fields,
+        source_message=assistant_message[:500],
+    )
+    return save_pending(database, state)
+
+
 def project_candidate_from_chat(
     database: Database,
     session_id: int,
@@ -334,6 +382,9 @@ def _resume_pending(
             reason="completed" if result.changed else "already_completed",
         )
         return result
+
+    if pending.intent_type == "proposed_action":
+        return _resume_proposal(database, pending, text, now=now)
 
     if pending.intent_type == "retry_action":
         if not (
@@ -495,12 +546,170 @@ def _resume_pending(
     return _UNRELATED
 
 
-def _remember(database: Database, body: str, *, now: datetime) -> ControlResult:
+def _proposal_from_pending(pending: PendingState) -> ProposedAction:
+    return ProposedAction(
+        tool=str(pending.arguments["tool"]),
+        arguments=dict(pending.arguments["arguments"]),
+        missing_fields=tuple(pending.missing_fields),
+        question=str(pending.arguments.get("question", "")),
+    )
+
+
+def _resume_proposal(
+    database: Database,
+    pending: PendingState,
+    text: str,
+    *,
+    now: datetime,
+) -> ControlResult | object:
+    """Accept, reject, or adjust an action Disciple proposed in conversation."""
+    proposal = _proposal_from_pending(pending)
+
+    if is_rejection(text):
+        clear_pending(database, pending.session_id, reason="rejected")
+        return ControlResult(reply="Cancelled. Nothing was saved.", rounds=0)
+
+    adjusted = apply_modification(proposal, text)
+    if adjusted is not None:
+        proposal = adjusted
+        _save_proposal(database, pending, proposal, now=now)
+        if not proposal.ready:
+            return ControlResult(
+                reply=proposal.question or "What should I use?", rounds=0
+            )
+        # An explicit change that also accepts ("make it 10 minutes and set
+        # it") runs now; otherwise wait for confirmation.
+        if not is_acceptance(text) and not re.search(
+            r"\b(?:then\s+)?(?:set|add|create|save|do)\s+it\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return ControlResult(
+                reply=_proposal_summary(proposal), rounds=0
+            )
+        return _execute_proposal(database, pending, proposal, now=now)
+
+    if is_acceptance(text):
+        if not proposal.ready:
+            return ControlResult(
+                reply=proposal.question or "What should I use?", rounds=0
+            )
+        return _execute_proposal(database, pending, proposal, now=now)
+
+    # A missing field can be answered directly, e.g. "monday and thursday".
+    if not proposal.ready:
+        filled = _fill_missing_field(proposal, text)
+        if filled is not None:
+            _save_proposal(database, pending, filled, now=now)
+            return _execute_proposal(database, pending, filled, now=now)
+
+    if _looks_like_unrelated_topic(text):
+        return _UNRELATED
+    return _UNRELATED
+
+
+def _save_proposal(
+    database: Database,
+    pending: PendingState,
+    proposal: ProposedAction,
+    *,
+    now: datetime,
+) -> None:
+    save_pending(
+        database,
+        new_pending(
+            "proposed_action",
+            {
+                "tool": proposal.tool,
+                "arguments": proposal.arguments,
+                "question": proposal.question,
+            },
+            missing_field=proposal.missing_fields[0]
+            if proposal.missing_fields
+            else "confirmation",
+            requested_decision="accept_or_reject",
+            session_id=pending.session_id,
+            now=now,
+            missing_fields=proposal.missing_fields,
+            source_message=pending.source_message,
+        ),
+    )
+
+
+def _fill_missing_field(
+    proposal: ProposedAction, text: str
+) -> ProposedAction | None:
+    """Resolve a single outstanding field from a direct answer."""
+    if "schedule" in proposal.missing_fields:
+        from disciple.proposals import _schedule_from_text
+
+        schedule = _schedule_from_text(text)
+        if schedule is not None and schedule.schedule:
+            arguments = dict(proposal.arguments)
+            arguments["schedule"] = schedule.schedule
+            return replace(
+                proposal,
+                arguments=arguments,
+                missing_fields=(),
+                question="",
+            )
+    return None
+
+
+def _proposal_summary(proposal: ProposedAction) -> str:
+    name = proposal.arguments.get("name") or proposal.arguments.get("title")
+    schedule = proposal.arguments.get("schedule")
+    if proposal.tool == "create_habit" and name:
+        detail = f" ({schedule})" if schedule else ""
+        return f'Updated to “{name}”{detail}. Say the word and I’ll set it.'
+    return "Updated. Say the word and I’ll set it."
+
+
+def _execute_proposal(
+    database: Database,
+    pending: PendingState,
+    proposal: ProposedAction,
+    *,
+    now: datetime,
+) -> ControlResult:
+    """Commit the proposal, then report only the committed result."""
+    try:
+        outcome = ControlActionService(database).handle(
+            ActionRequest(proposal.tool, dict(proposal.arguments)), now=now
+        )
+    except Exception:
+        clear_pending(database, pending.session_id, reason="failed")
+        raise
+    clear_pending(database, pending.session_id, reason="completed")
+    result = _result_from_outcome(database, proposal.tool, outcome, rounds=0)
+    if proposal.tool == "save_context_note":
+        return ControlResult(
+            reply=_remembered_message(
+                str(proposal.arguments.get("body", "")), proactive=True
+            ),
+            rounds=0,
+            changed=result.changed,
+            undo=result.undo,
+            references=result.references,
+        )
+    return result
+
+
+def _remember(
+    database: Database,
+    body: str,
+    *,
+    now: datetime,
+    proactive: bool = False,
+) -> ControlResult:
     normalized = _normalize_sentence(body)
     for note in database.list_notes(context_only=True):
         if note.body.casefold().rstrip(".") == normalized.casefold().rstrip("."):
             return ControlResult(
-                reply=_remembered_message(normalized, already=True), rounds=0
+                reply=_remembered_message(
+                    normalized, already=True, proactive=proactive
+                ),
+                rounds=0,
             )
     arguments = _memory_action_arguments(normalized)
     outcome = ControlActionService(database).handle(
@@ -510,7 +719,7 @@ def _remember(database: Database, body: str, *, now: datetime) -> ControlResult:
         database, "save_context_note", outcome, rounds=0
     )
     return ControlResult(
-        reply=_remembered_message(normalized),
+        reply=_remembered_message(normalized, proactive=proactive),
         rounds=0,
         changed=result.changed,
         undo=result.undo,
@@ -794,10 +1003,15 @@ def _memory_action_arguments(body: str) -> dict[str, object]:
     }
 
 
-def _remembered_message(body: str, *, already: bool = False) -> str:
+def _remembered_message(
+    body: str, *, already: bool = False, proactive: bool = False
+) -> str:
     statement = _second_person(body).rstrip(".")
-    prefix = "I already remember that" if already else "Remembered that"
-    return f"{prefix} {statement}."
+    if already:
+        return f"I already remember that {statement}."
+    if proactive:
+        return f"Remembered: {statement}."
+    return f"Remembered that {statement}."
 
 
 def _second_person(value: str) -> str:

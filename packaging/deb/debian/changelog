@@ -1,3 +1,12 @@
+disciple (1.1.4-1) unstable; urgency=medium
+
+  * Actions Disciple proposes are kept as pending proposals and executed on
+    plain acceptance, with Undo and no extra provider request.
+  * Normal chat can no longer display an unverified success claim.
+  * Clear stable preferences are saved automatically as Assistant Context.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 17:30:00 +0300
+
 disciple (1.1.3-1) unstable; urgency=medium
 
   * AI reliability: explicit memories, "yes" continuations, statement-form
