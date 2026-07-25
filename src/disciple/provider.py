@@ -28,6 +28,40 @@ class ProviderError(RuntimeError):
         self.kind = kind
 
 
+def friendly_provider_message(error: ProviderError) -> str:
+    """One plain sentence and one next step for a failed model request."""
+    return {
+        "authentication": (
+            "The AI provider rejected the API key. Check it in Settings."
+        ),
+        "rate_limit": (
+            "The AI provider is limiting requests right now. "
+            "Try again in a moment."
+        ),
+        "timeout": "The model request timed out. Try again.",
+        "server": (
+            "The AI provider is unavailable right now. Try again in a moment."
+        ),
+        "network": (
+            "Disciple could not reach the AI provider. Check the network "
+            "or the base URL in Settings."
+        ),
+        "invalid_base_url": (
+            "The provider base URL is invalid. Fix it in Settings."
+        ),
+        "model": (
+            "The selected model is missing or unsupported. "
+            "Choose another model in Settings."
+        ),
+        "configuration": (
+            "No AI provider is configured. Open Settings to set one up."
+        ),
+        "response": (
+            "The model returned an unusable response. Try again."
+        ),
+    }.get(error.kind, f"The AI request failed: {error}")
+
+
 def connection_status_message(error: ProviderError | None = None) -> str:
     if error is None:
         return "Connected successfully."
@@ -390,7 +424,7 @@ class OpenAICompatibleProvider:
 
     @staticmethod
     def _headers(config: ProviderConfig) -> dict[str, str]:
-        headers = {"User-Agent": "Disciple/0.4"}
+        headers = {"User-Agent": f"Disciple/{__version__}"}
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"
         return headers

@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from disciple.provider import CancellationToken, LLMProvider, ProviderError
+from disciple.provider import (
+    CancellationToken,
+    LLMProvider,
+    ProviderError,
+    friendly_provider_message,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +44,11 @@ def stream_chat_response(
         return StreamResult(
             text="".join(parts),
             stopped=cancellation.cancelled,
-            error=None if cancellation.cancelled else str(exc),
+            error=(
+                None
+                if cancellation.cancelled
+                else friendly_provider_message(exc)
+            ),
         )
     except Exception:
         return StreamResult(

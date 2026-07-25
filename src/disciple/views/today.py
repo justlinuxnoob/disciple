@@ -63,6 +63,9 @@ class TodayPage(Gtk.Box):
         due = self.database.due_habits(today)
         self.content.append(self._habit_section(due, today))
         self.content.append(self._events_section(today))
+        projects_line = self._projects_line()
+        if projects_line is not None:
+            self.content.append(projects_line)
 
     def _habit_section(self, due: list[DueHabit], today: date) -> Gtk.Widget:
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -130,9 +133,32 @@ class TodayPage(Gtk.Box):
             section.append(row)
         return section
 
+    def _projects_line(self) -> Gtk.Widget | None:
+        """One quiet line of active priorities, not a dashboard."""
+        projects = self.database.list_projects(status="active")
+        if not projects:
+            return None
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        heading = Gtk.Label(label="Active projects", xalign=0)
+        heading.add_css_class("section-title")
+        section.append(heading)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("card")
+        names = Gtk.Label(
+            label="  ·  ".join(project.name for project in projects[:6]),
+            xalign=0,
+            wrap=True,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+        )
+        names.set_width_chars(1)
+        names.set_size_request(0, -1)
+        card.append(names)
+        section.append(card)
+        return section
+
     def _events_section(self, today: date) -> Gtk.Widget:
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        heading = Gtk.Label(label="Upcoming events", xalign=0)
+        heading = Gtk.Label(label="Today’s events", xalign=0)
         heading.add_css_class("section-title")
         section.append(heading)
 

@@ -73,7 +73,10 @@ def test_stream_error_preserves_partial_response() -> None:
         lambda _delta: None,
     )
     assert result.text == "kept"
-    assert result.error == "Provider disconnected."
+    # Failures surface as one plain sentence with a next step, not raw
+    # provider text.
+    assert result.error is not None
+    assert "Settings" in result.error
 
 
 def test_chat_session_crud_and_deterministic_titles() -> None:
@@ -217,4 +220,4 @@ def test_response_length_prompt_behavior() -> None:
     assert "under 150 words" in chat_system_prompt("concise")
     assert "under 400 words" in chat_system_prompt("normal")
     assert "Expand when useful" in chat_system_prompt("detailed")
-    assert len(chat_system_prompt("normal")) < 300
+    assert len(chat_system_prompt("normal")) < 420

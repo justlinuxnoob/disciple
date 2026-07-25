@@ -140,12 +140,13 @@ class ProjectsPage(Gtk.Box):
         status = Gtk.Label(label=project.status.title())
         status.add_css_class("status-badge")
         status.add_css_class(f"status-{project.status}")
+        status.set_valign(Gtk.Align.CENTER)
         top.append(status)
-        card.append(top)
         actions = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
+            spacing=4,
             halign=Gtk.Align.END,
+            valign=Gtk.Align.CENTER,
         )
         if self.archived_view:
             restore = Gtk.Button(label="Restore")
@@ -170,7 +171,8 @@ class ProjectsPage(Gtk.Box):
                 "clicked", lambda _button: self._archive(project.id)
             )
             actions.append(archive)
-        card.append(actions)
+        top.append(actions)
+        card.append(top)
 
         if project.description:
             description = Gtk.Label(

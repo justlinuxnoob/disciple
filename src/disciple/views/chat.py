@@ -30,7 +30,12 @@ from disciple.control import (
 from disciple.credentials import CredentialStore, default_credential_store
 from disciple.db import ChatMessage, ChatSession, Database
 from disciple.prompts import chat_system_prompt
-from disciple.provider import CancellationToken, OpenAICompatibleProvider, ProviderError
+from disciple.provider import (
+    CancellationToken,
+    OpenAICompatibleProvider,
+    ProviderError,
+    friendly_provider_message,
+)
 from disciple.routing import (
     ACTION,
     AMBIGUOUS,
@@ -698,7 +703,6 @@ class ChatPage(Gtk.Box):
         worker_database: Database | None = None
         try:
             worker_database = Database(self.database.path)
-            original_content = content
             result = execute_direct_read(worker_database, tool)
         except (ControlError, ValueError, KeyError) as exc:
             GLib.idle_add(
@@ -719,6 +723,7 @@ class ChatPage(Gtk.Box):
         allowed_tools: tuple[str, ...],
     ) -> None:
         worker_database: Database | None = None
+        original_content = content
         try:
             if str(self.database.path) == ":memory:":
                 raise ControlError(
@@ -884,8 +889,14 @@ class ChatPage(Gtk.Box):
     ) -> bool:
         if session_id != self.session_id:
             return GLib.SOURCE_REMOVE
+        if isinstance(error, ProviderError):
+            text = (
+                f"{friendly_provider_message(error)} Nothing was changed."
+            )
+        else:
+            text = str(error)
         message = self.database.add_chat_message(
-            session_id, "assistant", str(error)
+            session_id, "assistant", text
         )
         self._append_bubble(message.role, message.content)
         self._control_busy = False

@@ -41,7 +41,33 @@ DARK_PALETTE = {
 
 def css_palette(*, dark: bool) -> str:
     palette = DARK_PALETTE if dark else LIGHT_PALETTE
-    return "\n".join(
+    lines = [
         f"@define-color disciple_{name} {value};"
         for name, value in palette.items()
+    ]
+    # Recolor Libadwaita's standard widgets (suggested buttons, switches,
+    # checks, selections) to the warm accent instead of the default blue.
+    accent_fg = "#FFFFFF" if not dark else "#2B1A13"
+    lines.extend(
+        [
+            f"@define-color accent_bg_color {palette['accent']};",
+            f"@define-color accent_fg_color {accent_fg};",
+            f"@define-color accent_color {palette['accent']};",
+            f"@define-color destructive_bg_color {palette['danger']};",
+            f"@define-color destructive_fg_color {accent_fg};",
+            f"@define-color destructive_color {palette['danger']};",
+            f"@define-color window_bg_color {palette['bg']};",
+            f"@define-color window_fg_color {palette['text']};",
+            f"@define-color view_bg_color {palette['surface']};",
+            f"@define-color view_fg_color {palette['text']};",
+            f"@define-color card_bg_color {palette['surface']};",
+            f"@define-color card_fg_color {palette['text']};",
+            f"@define-color dialog_bg_color {palette['bg']};",
+            f"@define-color dialog_fg_color {palette['text']};",
+            f"@define-color popover_bg_color {palette['surface']};",
+            f"@define-color popover_fg_color {palette['text']};",
+            f"@define-color headerbar_bg_color {palette['sidebar']};",
+            f"@define-color headerbar_fg_color {palette['text']};",
+        ]
     )
+    return "\n".join(lines)

@@ -367,6 +367,7 @@ def test_daily_recommendation_snapshot_is_read_only_and_bounded() -> None:
     assert "Workout (due)" in snapshot
     assert "Dentist at 14:00" in snapshot
     assert "Personal Reset" in snapshot
-    assert "Weekly Focus" in snapshot
+    # Ordinary private notes must never leak into model prompts.
+    assert "Weekly Focus" not in snapshot
     assert database.connection.total_changes == before
     database.close()

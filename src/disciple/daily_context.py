@@ -19,7 +19,6 @@ def build_daily_snapshot(database: Database, now: datetime) -> str:
     ][:6]
     events = database.events_for_date(today, now.tzinfo)[:8]
     projects = database.list_projects()[:6]
-    notes = database.list_notes(normal_only=True)[:4]
 
     lines = [f"[Disciple today: {today.isoformat()}]"]
     lines.append(
@@ -57,14 +56,6 @@ def build_daily_snapshot(database: Database, now: datetime) -> str:
         + (
             "; ".join(project.name for project in projects)
             if projects
-            else "none"
-        )
-    )
-    lines.append(
-        "Recent note titles: "
-        + (
-            "; ".join(note.title for note in notes)
-            if notes
             else "none"
         )
     )
