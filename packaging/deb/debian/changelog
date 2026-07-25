@@ -1,0 +1,7 @@
+disciple (1.0.0-1) unstable; urgency=medium
+
+  * First stable release: complete organizer, unified chat with
+    reversible actions, warm visual design, and Linux desktop
+    integration.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 12:00:00 +0300

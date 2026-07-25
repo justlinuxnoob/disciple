@@ -68,6 +68,12 @@ src/disciple/
 │   └── settings.py      Provider/model, appearance, test, and backup UI
 └── style.css            Warm application-specific presentation
 
+data/                    Desktop launcher, AppStream metainfo, icons
+packaging/
+├── flatpak/             Flatpak manifest (GNOME runtime, minimal sandbox)
+├── rpm/                 Fedora spec and /usr/bin launcher
+└── deb/debian/          Debian packaging configuration
+
 tests/
 ├── test_database.py
 ├── test_habits.py
@@ -150,8 +156,10 @@ safe query before being passed to `MATCH`.
   note, habit, project, or event inside the same chat session. This lets “it”
   and “that” work after a clear action without sending internal IDs to the
   model or user.
-- `daily_context.py` builds a compact read-only Today snapshot for grounded
-  planning answers without dumping the organizer database.
+- `daily_context.py` builds a compact read-only Today snapshot (habits,
+  today's events, active project names) for grounded planning answers. It
+  never includes ordinary notes, whose content and titles stay private
+  unless a note is explicitly enabled as Assistant Context.
 - `action_policy.py` contains the deliberately narrow substantial-content
   replacement check. Ordinary edits do not ask for confirmation.
 - `undo.py` stores short-lived callable inverses captured from actual committed
@@ -294,7 +302,10 @@ worker thread but calls only the non-billable models endpoint.
 Appearance uses the display's `Adw.StyleManager`: `DEFAULT` follows the live
 desktop preference and forced light/dark are explicit user choices. A style
 change reloads the application CSS immediately with matching warm light or dark
-semantic colors instead of fixing widgets to a light palette.
+semantic colors instead of fixing widgets to a light palette. The palette also
+overrides Libadwaita's named `accent`, `destructive`, and surface colors, so
+standard widgets (suggested buttons, switches, checks, selections) follow the
+warm terracotta design instead of the default blue.
 
 ## Backup and restore
 

@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+"""Desktop launcher for Disciple installed from the distribution package."""
+import sys
+
+from disciple.app import main
+
+if __name__ == "__main__":
+    sys.exit(main())

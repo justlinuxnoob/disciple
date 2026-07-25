@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+# Pure-Python application installed by direct copy; no build step.
+
+export PYBUILD_NAME = disciple
+APPID = io.github.disciple.Disciple
+DEST = debian/disciple
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	# Nothing to build.
+
+override_dh_auto_install:
+	mkdir -p $(DEST)/usr/lib/python3/dist-packages
+	cp -r src/disciple $(DEST)/usr/lib/python3/dist-packages/disciple
+	find $(DEST)/usr/lib/python3/dist-packages/disciple \
+	    -name '__pycache__' -type d -exec rm -rf {} +
+	install -Dm0755 packaging/rpm/disciple-launcher $(DEST)/usr/bin/disciple
+	install -Dm0644 data/$(APPID).desktop \
+	    $(DEST)/usr/share/applications/$(APPID).desktop
+	install -Dm0644 data/$(APPID).metainfo.xml \
+	    $(DEST)/usr/share/metainfo/$(APPID).metainfo.xml
+	install -Dm0644 data/icons/$(APPID).svg \
+	    $(DEST)/usr/share/icons/hicolor/scalable/apps/$(APPID).svg
+	for size in 16 24 32 48 64 128 256; do \
+	    install -Dm0644 data/icons/hicolor-$$size.png \
+	        $(DEST)/usr/share/icons/hicolor/$${size}x$${size}/apps/$(APPID).png; \
+	done
+
+override_dh_auto_test:
+	# Tests require GTK; run separately with pytest.

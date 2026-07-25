@@ -5,6 +5,13 @@ Libadwaita application. It includes working Notes and visible Assistant
 Context, Habits, Today, Projects, a month Calendar, unified streaming chat,
 reversible organizer actions, archive browsers, and local backup/restore.
 
+## Install
+
+Packaged builds (Flatpak, Fedora RPM, Debian configuration) and their
+uninstall steps are documented in [INSTALL.md](INSTALL.md). Packagers
+should read [PACKAGING.md](PACKAGING.md). The sections below cover
+running from source.
+
 ## Fedora setup
 
 Install the runtime and test packages:
@@ -232,5 +239,7 @@ Disciple data.
 - Chat organization intentionally has no folders, branching, sharing, or
   accounts.
 
-See [PRODUCT.md](PRODUCT.md) for product decisions and
-[ARCHITECTURE.md](ARCHITECTURE.md) for the implementation map.
+See [PRODUCT.md](PRODUCT.md) for product decisions,
+[ARCHITECTURE.md](ARCHITECTURE.md) for the implementation map,
+[INSTALL.md](INSTALL.md) for packaged installation, and
+[CHANGELOG.md](CHANGELOG.md) for release history.

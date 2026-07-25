@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.disciple.Disciple</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Disciple</name>
+  <summary>Calm, local-first personal organizer</summary>
+  <description>
+    <p>
+      Disciple keeps notes, habits, projects, a personal calendar, and
+      conversations together in one calm, native Linux application. All data
+      stays in a local SQLite database; no account, server, or
+      synchronization is required.
+    </p>
+    <p>
+      An optional AI assistant can hold ordinary conversations, retrieve
+      deliberately saved personal context, and carry out clear organizer
+      requests such as creating notes, habits, projects, and calendar
+      events. Reversible changes offer one-step Undo, and destructive
+      changes always ask first. The complete organizer remains fully usable
+      without any AI provider.
+    </p>
+    <ul>
+      <li>Today view with due habits and the day's events</li>
+      <li>Month calendar with a selected-day agenda</li>
+      <li>Daily and weekday habits with completion history</li>
+      <li>Projects with linked notes</li>
+      <li>Fast full-text note search</li>
+      <li>Visible, editable Assistant Context — never hidden memory</li>
+      <li>Streaming chat with Groq or any OpenAI-compatible endpoint</li>
+      <li>Versioned local JSON backup and restore</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.disciple.Disciple.desktop</launchable>
+  <provides>
+    <binary>disciple</binary>
+  </provides>
+  <categories>
+    <category>Office</category>
+    <category>ProjectManagement</category>
+  </categories>
+  <keywords>
+    <keyword>notes</keyword>
+    <keyword>habits</keyword>
+    <keyword>projects</keyword>
+    <keyword>calendar</keyword>
+    <keyword>organizer</keyword>
+    <keyword>assistant</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <developer id="io.github.disciple">
+    <name>Disciple contributors</name>
+  </developer>
+  <releases>
+    <release version="1.0.0" date="2026-07-25">
+      <description>
+        <p>
+          First stable release: complete organizer, unified chat with
+          reversible actions, warm visual design, and Linux packaging.
+        </p>
+      </description>
+    </release>
+  </releases>
+  <requires>
+    <display_length compare="ge">760</display_length>
+  </requires>
+  <recommends>
+    <internet>offline-only</internet>
+  </recommends>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+</component>

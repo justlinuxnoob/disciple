@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Disciple
+GenericName=Personal Organizer
+Comment=Calm, local-first notes, habits, projects, calendar, and assistant
+Exec=disciple
+Icon=io.github.disciple.Disciple
+Terminal=false
+Categories=Office;ProjectManagement;Calendar;GTK;
+Keywords=notes;habits;projects;calendar;organizer;assistant;
+StartupNotify=true
+StartupWMClass=io.github.disciple.Disciple
