@@ -58,7 +58,10 @@ def css_palette(*, dark: bool) -> str:
             f"@define-color destructive_color {palette['danger']};",
             f"@define-color window_bg_color {palette['bg']};",
             f"@define-color window_fg_color {palette['text']};",
-            f"@define-color view_bg_color {palette['surface']};",
+            # Large view containers share the base background so panes read
+            # as one surface; cards and message bubbles use the elevated
+            # colour to stand out.
+            f"@define-color view_bg_color {palette['bg']};",
             f"@define-color view_fg_color {palette['text']};",
             f"@define-color card_bg_color {palette['surface']};",
             f"@define-color card_fg_color {palette['text']};",
@@ -66,7 +69,7 @@ def css_palette(*, dark: bool) -> str:
             f"@define-color dialog_fg_color {palette['text']};",
             f"@define-color popover_bg_color {palette['surface']};",
             f"@define-color popover_fg_color {palette['text']};",
-            f"@define-color headerbar_bg_color {palette['sidebar']};",
+            f"@define-color headerbar_bg_color {palette['bg']};",
             f"@define-color headerbar_fg_color {palette['text']};",
         ]
     )

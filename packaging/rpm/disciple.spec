@@ -2,7 +2,7 @@
 %global pysitelib %(python3 -c "import sysconfig; print(sysconfig.get_path('purelib', vars={'base': '/usr', 'platbase': '/usr'}))")
 
 Name:           disciple
-Version:        1.1.0
+Version:        1.1.1
 Release:        1%{?dist}
 Summary:        Calm, local-first personal organizer for Linux
 License:        GPL-3.0-or-later
@@ -71,6 +71,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 
 %changelog
+* Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.1-1
+- Fix two-tone background in Chat and other views; unify surface colours.
+
 * Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.0-1
 - Native resizable window with collapsible sidebar, compact model picker,
   editable assistant instructions, calmer assistant voice, visual polish.

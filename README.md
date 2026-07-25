@@ -51,20 +51,20 @@ Packaged builds and their uninstall steps are documented in
 **Flatpak** (any distribution):
 
 ```bash
-flatpak install --user disciple-1.1.0.flatpak
+flatpak install --user disciple-1.1.1.flatpak
 flatpak run io.github.disciple.Disciple
 ```
 
 **Fedora RPM**:
 
 ```bash
-sudo dnf install disciple-1.1.0-1.fc44.noarch.rpm
+sudo dnf install disciple-1.1.1-1.fc44.noarch.rpm
 ```
 
 **Debian / Ubuntu**:
 
 ```bash
-sudo apt install ./disciple_1.1.0-1_all.deb
+sudo apt install ./disciple_1.1.1-1_all.deb
 ```
 
 Then launch **Disciple** from your application menu — no terminal needed.

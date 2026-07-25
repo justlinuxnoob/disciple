@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 — 2026-07-25
+
+### Fixed
+- Chat (and other scrollable views) rendered their content area in the
+  elevated "surface" colour while the sidebar and header used the base
+  colour, producing a distracting two-tone rectangle that made assistant
+  message bubbles hard to see. Large view containers now share the base
+  background; cards and bubbles keep the elevated colour so they stand
+  out. Fixed in both light and dark themes.
+
 ## 1.1.0 — 2026-07-25
 
 A desktop-experience release: Disciple now behaves like a normal,

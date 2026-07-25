@@ -54,6 +54,14 @@
     <name>Disciple contributors</name>
   </developer>
   <releases>
+    <release version="1.1.1" date="2026-07-25">
+      <description>
+        <p>
+          Fixes a two-tone background in Chat and other views so panes,
+          message bubbles, and cards read cleanly in light and dark.
+        </p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-07-25">
       <description>
         <p>
