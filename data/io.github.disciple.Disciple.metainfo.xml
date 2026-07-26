@@ -54,6 +54,18 @@
     <name>Disciple contributors</name>
   </developer>
   <releases>
+    <release version="1.1.6" date="2026-07-25">
+      <description>
+        <p>
+          Improves small-model assistant reliability with canonical action
+          types, a bounded assistant pipeline, deterministic pending-state
+          resolution, narrow per-domain tool retrieval, model capability
+          profiles, and database-first success verification. Token and
+          request counts stay bounded, and a 120-case transcript evaluation
+          plus weak-model failure handling guard against false success.
+        </p>
+      </description>
+    </release>
     <release version="1.1.5" date="2026-07-25">
       <description>
         <p>

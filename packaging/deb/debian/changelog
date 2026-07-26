@@ -1,3 +1,13 @@
+disciple (1.1.6-1) unstable; urgency=medium
+
+  * Small-model reliability: canonical ActionCall/ActionResult types, a
+    bounded assistant pipeline, deterministic pending-state resolution,
+    narrow domain-specific tool retrieval, model capability profiles, and
+    database-first success verification, with bounded token and request
+    counts and a 120-case transcript evaluation.
+
+ -- Disciple contributors <disciple@localhost>  Sat, 25 Jul 2026 19:30:00 +0300
+
 disciple (1.1.5-1) unstable; urgency=medium
 
   * Capture proposed habits whose explanation is long or whose label is

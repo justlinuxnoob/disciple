@@ -2,7 +2,7 @@
 %global pysitelib %(python3 -c "import sysconfig; print(sysconfig.get_path('purelib', vars={'base': '/usr', 'platbase': '/usr'}))")
 
 Name:           disciple
-Version:        1.1.5
+Version:        1.1.6
 Release:        1%{?dist}
 Summary:        Calm, local-first personal organizer for Linux
 License:        GPL-3.0-or-later
@@ -71,6 +71,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 
 %changelog
+* Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.6-1
+- Small-model reliability: canonical ActionCall/ActionResult types, a
+  bounded assistant pipeline, deterministic pending-state resolution,
+  narrow domain-specific tool retrieval, model capability profiles, and
+  database-first success verification.
+
 * Sat Jul 25 2026 Disciple contributors <disciple@localhost> - 1.1.5-1
 - Capture habit proposals with long explanations, quoted labels, and more
   offer phrasings; block record-existence claims in normal chat.

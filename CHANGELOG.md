@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.6 — 2026-07-25
+
+Improves assistant reliability on small, inexpensive models.
+
+- Canonical `ActionCall` and `ActionResult` types give every organizer
+  action one validated shape from selection through committed result.
+- A bounded assistant pipeline runs each request through a fixed, small
+  number of stages with no recursive planning.
+- Pending conversational state (proposals, confirmations, clarifications)
+  resolves deterministically and locally, without another model request.
+- Tool retrieval is narrowed to the one domain a request is about, so the
+  model sees only the relevant actions.
+- Model capability profiles describe what each model can do (native tool
+  calling, JSON reliability), so Disciple adapts instead of assuming.
+- Success is verified database-first: a result is shown only after the
+  SQLite write is confirmed, never from model text.
+- Token usage and provider request counts are bounded per request.
+- A 120-case transcript evaluation and explicit weak-model failure
+  handling guard against malformed output and false success.
+
 ## 1.1.5 — 2026-07-25
 
 Completes the false-success fix for a second real transcript.
