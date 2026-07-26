@@ -11,9 +11,13 @@ import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
-from typing import Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from disciple import __version__
+from disciple.model_profiles import (
+    ModelCapabilityProfile,
+    model_capability_profile,
+)
 
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
@@ -26,6 +30,14 @@ class ProviderError(RuntimeError):
     def __init__(self, message: str, *, kind: str = "provider") -> None:
         super().__init__(message)
         self.kind = kind
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderControlResponse:
+    text: str
+    request_count: int
+    control_mode: str
+    fell_back: bool = False
 
 
 def friendly_provider_message(error: ProviderError) -> str:
@@ -150,6 +162,9 @@ class ProviderConfig:
     credential_source: str = "none"
     environment_overrides: tuple[str, ...] = ()
     credential_error: str | None = None
+    model_metadata: Mapping[str, Any] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_environment(cls) -> ProviderConfig:
@@ -210,13 +225,47 @@ class OpenAICompatibleProvider:
 
     @property
     def supports_native_tools(self) -> bool:
-        """Known-safe native local tool support for Groq-hosted models."""
+        """Compatibility property backed by the model capability profile."""
+        return self.capability_profile.native_tool_calling
+
+    @property
+    def capability_profile(self) -> ModelCapabilityProfile:
         config = self.config or ProviderConfig.from_environment()
-        model = config.model.casefold()
-        return (
-            config.provider_type == "groq"
-            and model not in {"groq/compound", "groq/compound-mini"}
+        return model_capability_profile(
+            config.model, metadata=config.model_metadata
         )
+
+    def select_action(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, object]],
+    ) -> ProviderControlResponse:
+        """Use the profiled control mode with one bounded fallback."""
+        profile = self.capability_profile
+        if (
+            not profile.native_tool_calling
+            or profile.preferred_control_mode != "native_tools"
+        ):
+            return ProviderControlResponse(
+                self.control(messages), 1, "json"
+            )
+        try:
+            text = self._complete(
+                messages,
+                tools=tools[: profile.maximum_recommended_tools],
+                tool_choice="required",
+                temperature=0,
+            )
+            return ProviderControlResponse(text, 1, "native_tools")
+        except ProviderError as exc:
+            if exc.kind != "tool_unsupported" or not profile.json_mode:
+                raise
+            return ProviderControlResponse(
+                self.control(messages),
+                2,
+                "json",
+                fell_back=True,
+            )
 
     def control_action(
         self,
@@ -230,19 +279,7 @@ class OpenAICompatibleProvider:
         structural incompatibility, not a transient failure, so it falls back
         to plain text mode exactly once rather than failing the action.
         """
-        if not self.supports_native_tools:
-            return self.control(messages)
-        try:
-            return self._complete(
-                messages,
-                tools=tools,
-                tool_choice="required",
-                temperature=0,
-            )
-        except ProviderError as exc:
-            if exc.kind != "tool_unsupported":
-                raise
-            return self.control(messages)
+        return self.select_action(messages, tools).text
 
     def stream_chat(
         self,
@@ -418,7 +455,12 @@ class OpenAICompatibleProvider:
             ) from exc
         if tools is not None:
             tool_calls = message.get("tool_calls")
-            if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+            if not isinstance(tool_calls, list) or not tool_calls:
+                raise ProviderError(
+                    "The model did not support the supplied local tools.",
+                    kind="tool_unsupported",
+                )
+            if len(tool_calls) != 1:
                 raise ProviderError(
                     "The action model did not return exactly one tool call.",
                     kind="response",

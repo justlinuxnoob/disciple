@@ -18,6 +18,7 @@ from disciple.chat_stream import (
     stream_chat_response,
 )
 from disciple.chat_titles import derive_chat_title
+from disciple.assistant_pipeline import resolve_pre_model_turn
 from disciple.context import ContextBuilder
 from disciple.daily_context import build_daily_snapshot
 from disciple.dates import local_timezone
@@ -41,14 +42,6 @@ from disciple.provider import (
     ProviderError,
     friendly_provider_message,
 )
-from disciple.routing import (
-    ACTION,
-    AMBIGUOUS,
-    AMBIGUOUS_REPLY,
-    GROUNDED_CHAT,
-    UNDO,
-    route_message,
-)
 from disciple.references import (
     clear_references,
     load_references,
@@ -56,7 +49,6 @@ from disciple.references import (
 )
 from disciple.local_intents import (
     RetryAction,
-    handle_local_intent,
     project_candidate_from_chat,
     proposal_candidate_from_chat,
     remember_candidate_from_chat,
@@ -219,6 +211,7 @@ class ChatPage(Gtk.Box):
         self._control_busy = False
         self._generation_user_message: dict[int, str] = {}
         self._generation_prompt_characters: dict[int, int] = {}
+        self._generation_metric_parts: dict[int, tuple[int, int, int]] = {}
         self._pending_confirmation_card: ConfirmationCard | None = None
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -647,37 +640,38 @@ class ChatPage(Gtk.Box):
         if not self.send_button.get_sensitive():
             return
         content = self._take_input()
-        routed = route_message(content)
-        if not routed.message:
+        if not content.strip():
+            return
+        zone = local_timezone(configured_timezone_name(self.database))
+        references = load_references(self.database, self.session_id)
+        decision = resolve_pre_model_turn(
+            self.database,
+            self.session_id,
+            content,
+            now=datetime.now(zone),
+            references=references,
+        )
+        if not decision.message:
             return
         self.error.set_visible(False)
         message = self.database.add_chat_message(
-            self.session_id, "user", routed.message
+            self.session_id, "user", decision.message
         )
         self._append_bubble(message.role, message.content)
-        self._derive_title(routed.message)
-        forced_chat = content.lstrip().lower().startswith("/ask")
-        zone = local_timezone(configured_timezone_name(self.database))
-        local_result = (
-            None
-            if forced_chat or routed.route == UNDO
-            else handle_local_intent(
-                self.database,
-                self.session_id,
-                routed.message,
-                now=datetime.now(zone),
-                references=load_references(
-                    self.database, self.session_id
-                ),
-            )
-        )
+        self._derive_title(decision.message)
+        local_result = decision.local_result
         if local_result is not None:
             record_behavior_metric(
                 BehaviorMetric(
                     "pending_or_local_action",
-                    "",
+                    (
+                        local_result.action_result.action_name
+                        if isinstance(local_result, ControlResult)
+                        and local_result.action_result is not None
+                        else ""
+                    ),
                     0,
-                    len(routed.message),
+                    len(decision.message),
                     (
                         0
                         if isinstance(local_result, RetryAction)
@@ -700,7 +694,7 @@ class ChatPage(Gtk.Box):
                 self._control_busy = True
                 self._set_ready(False)
                 self._handle_control_result(self.session_id, local_result)
-        elif routed.route == UNDO:
+        elif decision.route.selected_domain == "undo":
             try:
                 reply_text = self.on_undo_latest()
             except (UndoUnavailable, ValueError, KeyError) as exc:
@@ -713,20 +707,22 @@ class ChatPage(Gtk.Box):
             )
             self._append_bubble(reply.role, reply.content)
             self._refresh_sessions()
-        elif routed.route == AMBIGUOUS:
+        elif decision.clarification:
             reply = self.database.add_chat_message(
                 self.session_id,
                 "assistant",
-                routed.clarification or AMBIGUOUS_REPLY,
+                decision.clarification,
             )
             self._append_bubble(reply.role, reply.content)
             self._refresh_sessions()
-        elif routed.route == ACTION:
-            self._start_action(routed.message, routed.allowed_tools)
+        elif decision.route.candidate_actions:
+            self._start_action(
+                decision.message, decision.route.candidate_actions
+            )
         else:
             self._start_chat(
-                routed.message,
-                include_local_data=routed.route == GROUNDED_CHAT,
+                decision.message,
+                include_local_data=decision.include_local_data,
             )
 
     def _derive_title(self, content: str) -> None:
@@ -782,6 +778,11 @@ class ChatPage(Gtk.Box):
         self._generation_prompt_characters[generation] = sum(
             len(item["content"]) for item in payload
         )
+        self._generation_metric_parts[generation] = (
+            len(system) - len(personal_context),
+            sum(len(item["content"]) for item in payload[1:]),
+            len(personal_context),
+        )
         self._cancellation = CancellationToken()
         self._stream_text = ""
         self._stream_label = self._append_bubble("assistant", "")
@@ -803,12 +804,10 @@ class ChatPage(Gtk.Box):
             self.provider,
             messages,
             cancellation,
-            # Stream visibly; the completed text is re-checked by the
-            # uncommitted-success/capability guard in _finish_stream, which
-            # replaces the message if it makes a false claim.
-            lambda delta: GLib.idle_add(
-                self._apply_stream_delta, generation, delta
-            ),
+            # Buffer normal chat until its false-success/capability guard has
+            # checked the complete text. Unverified organizer success must
+            # never be briefly visible while streaming.
+            lambda _delta: None,
         )
         GLib.idle_add(self._finish_stream, generation, session_id, result)
 
@@ -830,6 +829,9 @@ class ChatPage(Gtk.Box):
         prompt_characters = self._generation_prompt_characters.pop(
             generation, 0
         )
+        system_characters, history_characters, context_characters = (
+            self._generation_metric_parts.pop(generation, (0, 0, 0))
+        )
         if result.text:
             # Normal conversation never commits a change, so an action-like
             # success claim here is always unverified.
@@ -841,7 +843,9 @@ class ChatPage(Gtk.Box):
             if self._stream_label is not None:
                 self._stream_label.set_label(readable_markdown(result.text))
         if result.text:
-            self.database.add_chat_message(session_id, "assistant", result.text)
+            assistant_record = self.database.add_chat_message(
+                session_id, "assistant", result.text
+            )
             zone = local_timezone(configured_timezone_name(self.database))
             remember_candidate_from_chat(
                 self.database,
@@ -849,6 +853,7 @@ class ChatPage(Gtk.Box):
                 user_message,
                 result.text,
                 now=datetime.now(zone),
+                originating_assistant_message_id=assistant_record.id,
             )
             project_candidate_from_chat(
                 self.database,
@@ -856,6 +861,7 @@ class ChatPage(Gtk.Box):
                 user_message,
                 result.text,
                 now=datetime.now(zone),
+                originating_assistant_message_id=assistant_record.id,
             )
             # Keep any concrete action Disciple just proposed, so plain
             # acceptance executes it instead of the model narrating success.
@@ -864,6 +870,7 @@ class ChatPage(Gtk.Box):
                 session_id,
                 result.text,
                 now=datetime.now(zone),
+                originating_assistant_message_id=assistant_record.id,
             )
         elif self._stream_label is not None:
             parent = self._stream_label.get_parent()
@@ -887,6 +894,9 @@ class ChatPage(Gtk.Box):
                 len(result.text),
                 1,
                 "failure" if result.error else "success",
+                system_prompt_character_count=system_characters,
+                conversation_history_character_count=history_characters,
+                context_character_count=context_characters,
             )
         )
         self._refresh_sessions()
@@ -906,6 +916,7 @@ class ChatPage(Gtk.Box):
             "get_today",
             "list_habits",
             "list_projects",
+            "list_events",
         }:
             threading.Thread(
                 target=self._request_direct_read,
@@ -958,8 +969,24 @@ class ChatPage(Gtk.Box):
                 content,
                 load_references(worker_database, session_id),
                 now=current,
+                execute_direct_modifications=True,
             )
             if isinstance(workflow, ControlResult):
+                record_behavior_metric(
+                    BehaviorMetric(
+                        "local_workflow",
+                        (
+                            workflow.action_result.action_name
+                            if workflow.action_result is not None
+                            else ""
+                        ),
+                        0,
+                        len(content),
+                        len(workflow.reply),
+                        0,
+                        "success",
+                    )
+                )
                 GLib.idle_add(
                     self._handle_control_result, session_id, workflow
                 )

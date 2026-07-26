@@ -6,10 +6,12 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from disciple.action_types import ActionCall, ActionResult
 from disciple.control import (
-    ActionRequest,
     ControlActionService,
     ControlResult,
+    control_result_from_action_result,
+    validate_action_call,
 )
 from disciple.db import Database, Note, Project
 from disciple.references import RecentReference
@@ -24,12 +26,31 @@ class FollowUp:
     allowed_tools: tuple[str, ...]
 
 
+def _execute_local_action(
+    database: Database,
+    action_name: str,
+    arguments: dict[str, object],
+    *,
+    now: datetime,
+) -> ControlResult:
+    call = validate_action_call(
+        ActionCall(
+            action_name,
+            arguments,
+            source="workflow",
+        )
+    )
+    result = ControlActionService(database).execute(call, now=now)
+    return control_result_from_action_result(database, result, rounds=0)
+
+
 def execute_bounded_workflow(
     database: Database,
     message: str,
     references: tuple[RecentReference, ...],
     *,
     now: datetime,
+    execute_direct_modifications: bool = False,
 ) -> ControlResult | FollowUp | None:
     """Handle only explicit, tightly related workflows with deterministic state."""
     compound = _project_and_note_names(message)
@@ -42,7 +63,8 @@ def execute_bounded_workflow(
     recent_project = _first_reference(references, "project")
     link_match = re.fullmatch(
         r"\s*(?:please\s+)?(?:link|attach|add)\s+(?:the\s+)?"
-        r"(?P<note>.+?)(?:\s+note)?\s+(?:to|under)\s+(?:it|that|the project)"
+        r"(?P<note>.+?)(?:\s+note)?\s+(?:to|under)\s+"
+        r"(?:it|that(?:\s+project)?|the project)"
         r"\s*[.!]?\s*",
         message,
         flags=re.IGNORECASE,
@@ -78,13 +100,30 @@ def execute_bounded_workflow(
                 rounds=0,
             )
         if non_negotiable:
+            if not execute_direct_modifications:
+                return FollowUp(
+                    f'Make habit "{recent_habit.label}" non-negotiable.',
+                    ("update_habit",),
+                )
+            return _execute_local_action(
+                database,
+                "update_habit",
+                {
+                    "name": recent_habit.label,
+                    "non_negotiable": True,
+                },
+                now=now,
+            )
+        if not execute_direct_modifications:
             return FollowUp(
-                f'Make habit "{recent_habit.label}" non-negotiable.',
+                f'Change habit "{recent_habit.label}" to weekdays.',
                 ("update_habit",),
             )
-        return FollowUp(
-            f'Change habit "{recent_habit.label}" to weekdays.',
-            ("update_habit",),
+        return _execute_local_action(
+            database,
+            "update_habit",
+            {"name": recent_habit.label, "schedule": "weekdays"},
+            now=now,
         )
 
     rename_match = re.fullmatch(
@@ -106,15 +145,37 @@ def execute_bounded_workflow(
             "project": "update_project",
             "event": "update_event",
         }.get(primary.entity)
-        noun = "title" if primary.entity in {"note", "event"} else "name"
         if tool and new_name:
-            return FollowUp(
-                f'Rename {primary.entity} "{primary.label}" {noun} to "{new_name}".',
-                (tool,),
+            if not execute_direct_modifications:
+                noun = (
+                    "title"
+                    if primary.entity in {"note", "event"}
+                    else "name"
+                )
+                return FollowUp(
+                    f'Rename {primary.entity} "{primary.label}" '
+                    f'{noun} to "{new_name}".',
+                    (tool,),
+                )
+            arguments: dict[str, object]
+            if primary.entity == "note":
+                arguments = {"note_id": primary.record_id, "title": new_name}
+            elif primary.entity == "habit":
+                arguments = {"name": primary.label, "new_name": new_name}
+            elif primary.entity == "project":
+                arguments = {
+                    "project_id": primary.record_id,
+                    "new_name": new_name,
+                }
+            else:
+                arguments = {"event_id": primary.record_id, "title": new_name}
+            return _execute_local_action(
+                database, tool, arguments, now=now
             )
 
     time_match = re.fullmatch(
-        r"\s*(?:wait[, ]+\s*)?(?:please\s+)?make\s+(?:it|that)\s+"
+        r"\s*(?:wait[, ]+\s*)?(?:please\s+)?"
+        r"(?:make|move|set)\s+(?:it|that)\s+(?:to\s+)?"
         r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?"
         r"\s*(?P<period>am|pm)?\s*[.!]?\s*",
         message,
@@ -136,9 +197,16 @@ def execute_bounded_workflow(
         if period is None:
             period = event.start_datetime.strftime("%p").casefold()
         when = f"{hour}:{minute:02d} {period.upper()}"
-        return FollowUp(
-            f'Move event "{event.title}" to {when}.',
-            ("update_event",),
+        if not execute_direct_modifications:
+            return FollowUp(
+                f'Move event "{event.title}" to {when}.',
+                ("update_event",),
+            )
+        return _execute_local_action(
+            database,
+            "update_event",
+            {"event_id": event.id, "when": when},
+            now=now,
         )
     return None
 
@@ -212,6 +280,16 @@ def _create_project_and_link_note(
             ),
         )
 
+    call = ActionCall(
+        action_name="create_project_and_link_note",
+        arguments={
+            "project_name": project_name,
+            "note_id": note.id,
+        },
+        source="workflow",
+        relevant_record_ids=(note.id,),
+        validation_status="validated",
+    )
     before = note
     created: Project | None = None
     project = existing
@@ -248,8 +326,21 @@ def _create_project_and_link_note(
         if created is not None
         else f'Linked “{note.title}” to “{project.name}”.'
     )
+    committed_note = database.get_note(note.id)
+    committed_project = database.get_project(project.id)
+    if committed_note.project_id != committed_project.id:
+        raise RuntimeError("The project-note workflow did not commit fully.")
+    result = ActionResult(
+        action_name=call.action_name,
+        committed=True,
+        affected_record_ids=(project.id, note.id),
+        previous_state=before,
+        visible_message=message,
+        undo_operation=action,
+        refresh_domains=("projects", "notes", "today"),
+    )
     return ControlResult(
-        reply=message,
+        reply=result.visible_message,
         rounds=0,
         changed=True,
         undo=action,
@@ -257,6 +348,7 @@ def _create_project_and_link_note(
             RecentReference("project", project.id, project.name),
             RecentReference("note", note.id, note.title),
         ),
+        action_result=result,
     )
 
 
@@ -291,6 +383,13 @@ def _link_note_to_project(
                 RecentReference("note", note.id, note.title),
             ),
         )
+    call = ActionCall(
+        action_name="update_note",
+        arguments={"note_id": note.id, "project_id": project.id},
+        source="workflow",
+        relevant_record_ids=(note.id, project.id),
+        validation_status="validated",
+    )
     before = note
     database.update_note(
         note.id,
@@ -299,12 +398,24 @@ def _link_note_to_project(
         note.tags,
         project_id=project.id,
     )
+    committed_note = database.get_note(note.id)
+    if committed_note.project_id != project.id:
+        raise RuntimeError("The note link did not commit.")
     undo = UndoAction(
         f'linking “{note.title}” to “{project.name}”',
         lambda current, before=before: current.restore_note(before),
     )
+    result = ActionResult(
+        action_name=call.action_name,
+        committed=True,
+        affected_record_ids=(note.id,),
+        previous_state=before,
+        visible_message=f'Linked “{note.title}” to “{project.name}”.',
+        undo_operation=undo,
+        refresh_domains=("notes", "projects"),
+    )
     return ControlResult(
-        reply=f'Linked “{note.title}” to “{project.name}”.',
+        reply=result.visible_message,
         rounds=0,
         changed=True,
         undo=undo,
@@ -312,6 +423,7 @@ def _link_note_to_project(
             RecentReference("project", project.id, project.name),
             RecentReference("note", note.id, note.title),
         ),
+        action_result=result,
     )
 
 

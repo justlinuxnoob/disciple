@@ -51,11 +51,9 @@ CHAT_SAFETY_CORE = (
 )
 
 CONTROL_SAFETY_CORE = (
-    "Mode: organizer action. Return one available or bounded-compound action as "
-    '{"tool":"action_name","arguments":{}}, one clarification, or no_action. '
-    "Prefer action to explanation for a clear change. No prose, invented "
-    "arguments or IDs, or notes for calendar requests. Never claim an action "
-    "succeeded. Use no_action only without organizer intent."
+    "You are selecting one Disciple organizer action. Use only the supplied "
+    "actions. Preserve known arguments. Ask for one missing field when "
+    "necessary. Never claim an action succeeded. Return only the action call."
 )
 
 CLARIFICATION_SAFETY_CORE = (

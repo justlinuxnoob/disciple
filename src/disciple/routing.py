@@ -242,7 +242,8 @@ def route_message(value: str) -> RoutedMessage:
             clarification="What time did you mean—AM or PM?",
         )
     if re.search(
-        r"\bdelete\b.*\b(?:calendar|event|appointment|dentist)\b",
+        r"\b(?:delete|remove|permanently remove)\b.*"
+        r"\b(?:calendar|event|appointment|dentist)\b",
         text,
     ):
         return RoutedMessage(ACTION, message, ("delete_event",))
@@ -317,7 +318,12 @@ def route_message(value: str) -> RoutedMessage:
         if re.search(
             r"\b(?:calendar|event|events|appointment|appointments)\b", text
         ):
-            if re.search(r"\b(?:move|update|edit|change)\b", text):
+            if re.search(r"\b(?:move|update|edit|change)\b", text) or (
+                re.search(r"\b(?:make|set)\b", text)
+                and re.search(
+                    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b", text
+                )
+            ):
                 return RoutedMessage(ACTION, message, ("update_event",))
             if read_collection or re.search(r"\b(?:list|show)\b", text):
                 return RoutedMessage(ACTION, message, ("list_events", "get_today"))

@@ -24,6 +24,7 @@ PENDING_INTENT_TYPES = frozenset(
         "create_project",
         "ambiguous_record_selection",
         "missing_event_time",
+        "missing_argument",
         "am_pm_clarification",
         "schedule_distribution",
         "destructive_confirmation",
@@ -49,6 +50,9 @@ class PendingState:
     # and the assistant message that made the proposal.
     missing_fields: tuple[str, ...] = ()
     source_message: str = ""
+    domain: str = ""
+    intended_action: str = ""
+    originating_assistant_message_id: int | None = None
 
     def __post_init__(self) -> None:
         if self.intent_type not in PENDING_INTENT_TYPES:
@@ -59,6 +63,11 @@ class PendingState:
             raise ValueError("Pending expiry must be after its creation.")
         if self.session_id <= 0:
             raise ValueError("Pending state requires an originating session.")
+        if (
+            self.originating_assistant_message_id is not None
+            and self.originating_assistant_message_id <= 0
+        ):
+            raise ValueError("Originating assistant message ID must be positive.")
 
 
 def new_pending(
@@ -73,8 +82,16 @@ def new_pending(
     ttl: timedelta = DEFAULT_TTL,
     missing_fields: tuple[str, ...] = (),
     source_message: str = "",
+    domain: str = "",
+    intended_action: str = "",
+    originating_assistant_message_id: int | None = None,
 ) -> PendingState:
     current = _aware(now)
+    resolved_action = (
+        intended_action
+        or str(arguments.get("tool", ""))
+        or _action_for_intent(intent_type)
+    )
     return PendingState(
         intent_type=intent_type,
         arguments=dict(arguments),
@@ -86,6 +103,9 @@ def new_pending(
         session_id=session_id,
         missing_fields=tuple(missing_fields),
         source_message=source_message,
+        domain=domain or _domain_for_action(resolved_action),
+        intended_action=resolved_action,
+        originating_assistant_message_id=originating_assistant_message_id,
     )
 
 
@@ -178,6 +198,11 @@ def _encode_state(state: PendingState) -> dict[str, Any]:
         "session_id": state.session_id,
         "missing_fields": list(state.missing_fields),
         "source_message": state.source_message,
+        "domain": state.domain,
+        "intended_action": state.intended_action,
+        "originating_assistant_message_id": (
+            state.originating_assistant_message_id
+        ),
     }
 
 
@@ -201,6 +226,13 @@ def _decode_state(value: dict[str, Any]) -> PendingState:
             str(item) for item in value.get("missing_fields", ())
         ),
         source_message=str(value.get("source_message", "")),
+        domain=str(value.get("domain", "")),
+        intended_action=str(value.get("intended_action", "")),
+        originating_assistant_message_id=(
+            int(value["originating_assistant_message_id"])
+            if value.get("originating_assistant_message_id") is not None
+            else None
+        ),
     )
 
 
@@ -236,3 +268,25 @@ def _aware(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value
+
+
+def _domain_for_action(action_name: str) -> str:
+    if "context" in action_name:
+        return "memory"
+    if "note" in action_name:
+        return "notes"
+    if "habit" in action_name:
+        return "habits"
+    if "project" in action_name:
+        return "projects"
+    if "event" in action_name or "schedule" in action_name:
+        return "calendar"
+    return ""
+
+
+def _action_for_intent(intent_type: str) -> str:
+    return {
+        "remember_preference": "save_context_note",
+        "create_project": "create_project",
+        "schedule_distribution": "schedule_work",
+    }.get(intent_type, "")
